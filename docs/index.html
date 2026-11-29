@@ -59,6 +59,13 @@
     .team.is-own {
       color: #FFE600;
     }
+    /* JavaScript applies the inverse transform, then removes it on the next
+       animation frame.  Keeping the transition in CSS makes ranking changes
+       smooth even when the browser is used as an OBS browser source. */
+    .rank-moving {
+      transition: transform 480ms cubic-bezier(.22, 1, .36, 1);
+      will-change: transform;
+    }
     .overlay-container {
       width: 800px;
       height: 160px;
@@ -234,9 +241,14 @@
       ? `${apiBase}/api/v1/lounge/user/${encodeURIComponent(userId)}`
       : `${apiBase}/api/v1/lounge/current`;
 
+    const scoreAnimations = new WeakMap();
+    const rankSnapshots = new WeakMap();
+
     function hideOverlay() {
       document.querySelectorAll('.overlay-container').forEach((el) => {
         el.style.display = 'none';
+        scoreAnimations.delete(el);
+        rankSnapshots.delete(el);
       });
     }
 
@@ -325,6 +337,128 @@
       };
     }
 
+    function setNumberText($el, value) {
+      if ($el) $el.innerText = String(value);
+    }
+
+    function renderTwoTeamNumbers(container, scores) {
+      const scoreEls = Array.from(container.querySelectorAll('.score'));
+      const [s0, s1] = scores.map((value) => Number(value) || 0);
+      scoreEls.forEach(($score, index) => setNumberText($score, index === 0 ? s0 : s1));
+      const delta = s0 - s1;
+      const dif = delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : '±0';
+      container.querySelectorAll('.score-dif').forEach(($dif) => {
+        $dif.classList.remove('plus', 'minus');
+        $dif.classList.add(delta < 0 ? 'minus' : 'plus');
+        $dif.innerText = dif;
+      });
+    }
+
+    function animateTwoTeamNumbers(container, scores) {
+      const target = scores.map((value) => Number(value) || 0);
+      let animation = scoreAnimations.get(container);
+      if (!animation) {
+        animation = { current: target.slice(), target: target.slice(), frame: 0 };
+        scoreAnimations.set(container, animation);
+        renderTwoTeamNumbers(container, target);
+        return;
+      }
+      if (animation.target[0] === target[0] && animation.target[1] === target[1]) return;
+      if (animation.frame) cancelAnimationFrame(animation.frame);
+      const start = animation.current.slice();
+      animation.target = target.slice();
+      const distance = Math.max(Math.abs(target[0] - start[0]), Math.abs(target[1] - start[1]));
+      const duration = Math.min(900, Math.max(250, distance * 25));
+      const startedAt = performance.now();
+      const tick = (now) => {
+        const progress = Math.min(1, (now - startedAt) / duration);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        animation.current = start.map((value, index) =>
+          Math.round(value + (target[index] - value) * eased)
+        );
+        renderTwoTeamNumbers(container, animation.current);
+        if (progress < 1) {
+          animation.frame = requestAnimationFrame(tick);
+        } else {
+          animation.frame = 0;
+          animation.current = target.slice();
+          renderTwoTeamNumbers(container, target);
+        }
+      };
+      animation.frame = requestAnimationFrame(tick);
+    }
+
+    function animateRankChange(container, teams, scores) {
+      const teamEls = Array.from(container.querySelectorAll('.teams .team'));
+      const scoreEls = Array.from(container.querySelectorAll('.scores .score'));
+      const previousState = rankSnapshots.get(container);
+      const previous = previousState?.entries;
+      const next = teams.map((tag, index) => ({ tag, score: scores[index] ?? 0 }));
+
+      // First render (and a new session) should not replay an old match's motion.
+      if (!previous || previous.length !== next.length) {
+        teamEls.forEach(($team, index) => {
+          const $span = $team.querySelector('.team-span');
+          if ($span) $span.innerText = next[index]?.tag ?? '';
+          setNumberText(scoreEls[index], next[index]?.score ?? 0);
+        });
+        rankSnapshots.set(container, { entries: next, scoreFrame: 0 });
+        return;
+      }
+
+      const oldSlotByTag = new Map(previous.map((entry, index) => [entry.tag, index]));
+      const oldScoreByTag = new Map(previous.map((entry) => [entry.tag, Number(entry.score) || 0]));
+      const startScores = next.map((entry) => oldScoreByTag.get(entry.tag) ?? (Number(entry.score) || 0));
+      const targetScores = next.map((entry) => Number(entry.score) || 0);
+      const moving = [];
+      teamEls.forEach(($team, newIndex) => {
+        const entry = next[newIndex];
+        const oldIndex = oldSlotByTag.get(entry.tag);
+        const $span = $team.querySelector('.team-span');
+        if ($span) $span.innerText = entry?.tag ?? '';
+        setNumberText(scoreEls[newIndex], startScores[newIndex]);
+        if (oldIndex === undefined || oldIndex === newIndex) return;
+        // Every rank slot has the same width.  Transforming the team and score
+        // cells together keeps each team's label/score pair visually attached.
+        const fromTeam = teamEls[oldIndex];
+        const dx = fromTeam ? fromTeam.getBoundingClientRect().left - $team.getBoundingClientRect().left : 0;
+        [$team, scoreEls[newIndex]].filter(Boolean).forEach((el) => {
+          el.classList.remove('rank-moving');
+          el.style.transform = `translateX(${dx}px)`;
+          moving.push(el);
+        });
+      });
+      if (previousState.scoreFrame) cancelAnimationFrame(previousState.scoreFrame);
+      const distance = Math.max(...targetScores.map((value, index) => Math.abs(value - startScores[index])));
+      const state = { entries: next, scoreFrame: 0 };
+      rankSnapshots.set(container, state);
+      if (distance) {
+        const duration = Math.min(900, Math.max(250, distance * 25));
+        const startedAt = performance.now();
+        const tick = (now) => {
+          const progress = Math.min(1, (now - startedAt) / duration);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          scoreEls.forEach(($score, index) => {
+            setNumberText($score, Math.round(startScores[index] + (targetScores[index] - startScores[index]) * eased));
+          });
+          if (progress < 1) {
+            state.scoreFrame = requestAnimationFrame(tick);
+          } else {
+            state.scoreFrame = 0;
+          }
+        };
+        state.scoreFrame = requestAnimationFrame(tick);
+      }
+      if (moving.length) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          moving.forEach((el) => {
+            el.classList.add('rank-moving');
+            el.style.transform = '';
+          });
+        }));
+      }
+    }
+
     function reflectLounge(raw) {
       if (!isLoungeActive(raw)) {
         hideOverlay();
@@ -353,21 +487,13 @@
       });
 
       if (teamNum === 2) {
-        const dif = data.dif || '±0';
         const win = Number(data.win || 0);
-        container.querySelectorAll('.score').forEach(($score, i) => {
-          $score.innerText = scores[i] ?? 0;
-        });
+        animateTwoTeamNumbers(container, scores);
         container.querySelectorAll('.team').forEach(($teamEl, i) => {
           $teamEl.classList.toggle('is-own', Boolean(ownTag) && teams[i] === ownTag);
         });
         container.querySelectorAll('.team-span').forEach(($team, i) => {
           $team.innerText = teams[i] ?? '';
-        });
-        container.querySelectorAll('.score-dif').forEach(($dif) => {
-          $dif.classList.remove('plus', 'minus');
-          $dif.classList.add(dif.startsWith('-') ? 'minus' : 'plus');
-          $dif.innerText = dif;
         });
         container.querySelectorAll('.left-race').forEach(($race) => {
           $race.innerText = `残レース:${left}`;
@@ -376,14 +502,9 @@
           $win.style.setProperty('display', win === 1 ? 'block' : 'none');
         });
       } else {
-        container.querySelectorAll('.score').forEach(($score, i) => {
-          $score.innerText = scores[i] ?? 0;
-        });
+        animateRankChange(container, teams, scores);
         container.querySelectorAll('.team').forEach(($teamEl, i) => {
           $teamEl.classList.toggle('is-own', Boolean(ownTag) && teams[i] === ownTag);
-        });
-        container.querySelectorAll('.team-span').forEach(($team, i) => {
-          $team.innerText = teams[i] ?? '';
         });
         const ownIdx = Math.max(0, teams.indexOf(ownTag));
         const ownScore = scores[ownIdx] ?? 0;
