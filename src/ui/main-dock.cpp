@@ -609,6 +609,11 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
   layout->addStretch();
 
   connect(refresh_, &QPushButton::clicked, this, [this] { refreshSources(); });
+  // Save only an explicit user selection.  refreshSources() changes the current
+  // index while OBS is starting or changing scene collections, so currentIndexChanged
+  // would risk overwriting the stored source with a transient default.
+  connect(source_, QOverload<int>::of(&QComboBox::activated), this,
+          [this](int) { saveSettings(); });
   connect(tags_, &QLineEdit::textChanged, this, [this] { updateDetectedFormat(); });
   connect(tags_, &QLineEdit::textEdited, this, [this] { saveSettings(); });
   connect(tags_, &QLineEdit::editingFinished, this, [this] {

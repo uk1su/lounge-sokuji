@@ -170,8 +170,22 @@ int main(int argc, char **argv) {
     auto *preview = dock->findChild<quickscore::ResultPreviewWidget *>("preview");
     auto *postDiscord = dock->findChild<QCheckBox *>("postDiscord");
     auto *raceHistory = dock->findChild<QComboBox *>("raceHistory");
-    require(start && stop && reset && scores && state && preview && postDiscord && raceHistory,
+    auto *sourceSelector = dock->findChild<QComboBox *>("source");
+    require(start && stop && reset && scores && state && preview && postDiscord && raceHistory &&
+                sourceSelector,
             "native widgets");
+    const int canvasIndex = sourceSelector->findData("__canvas__");
+    const int fixtureIndex = sourceSelector->findData("Game fixture");
+    require(canvasIndex >= 0 && fixtureIndex >= 0, "source selector includes fixture and canvas");
+    sourceSelector->setCurrentIndex(canvasIndex);
+    sourceSelector->activated(canvasIndex);
+    {
+      QSettings settings(config.path() + "/settings.ini", QSettings::IniFormat);
+      require(settings.value("sourceKey").toString() == "__canvas__",
+              "explicit source selection is saved immediately");
+    }
+    sourceSelector->setCurrentIndex(fixtureIndex);
+    sourceSelector->activated(fixtureIndex);
     require(!dock->findChild<QPushButton *>("editRace"), "separate editRace button removed");
     require(start->isEnabled() && !stop->isEnabled(), "start/stop initial enabled state");
     require(!dock->findChild<QWidget *>("correction"), "duplicate 12-row bottom table removed");
