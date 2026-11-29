@@ -178,14 +178,12 @@ int main(int argc, char **argv) {
     const int fixtureIndex = sourceSelector->findData("Game fixture");
     require(canvasIndex >= 0 && fixtureIndex >= 0, "source selector includes fixture and canvas");
     sourceSelector->setCurrentIndex(canvasIndex);
-    sourceSelector->activated(canvasIndex);
     {
       QSettings settings(config.path() + "/settings.ini", QSettings::IniFormat);
       require(settings.value("sourceKey").toString() == "__canvas__",
-              "explicit source selection is saved immediately");
+              "source index change is saved immediately");
     }
     sourceSelector->setCurrentIndex(fixtureIndex);
-    sourceSelector->activated(fixtureIndex);
     require(!dock->findChild<QPushButton *>("editRace"), "separate editRace button removed");
     require(start->isEnabled() && !stop->isEnabled(), "start/stop initial enabled state");
     require(!dock->findChild<QWidget *>("correction"), "duplicate 12-row bottom table removed");

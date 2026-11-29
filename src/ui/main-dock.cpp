@@ -609,10 +609,10 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
   layout->addStretch();
 
   connect(refresh_, &QPushButton::clicked, this, [this] { refreshSources(); });
-  // Save only an explicit user selection.  refreshSources() changes the current
-  // index while OBS is starting or changing scene collections, so currentIndexChanged
-  // would risk overwriting the stored source with a transient default.
-  connect(source_, QOverload<int>::of(&QComboBox::activated), this,
+  // refreshSources() blocks its programmatic index changes below.  This catches
+  // every user selection route (mouse, keyboard, and accessibility controls)
+  // instead of relying on the activated signal alone.
+  connect(source_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int) { saveSettings(); });
   connect(tags_, &QLineEdit::textChanged, this, [this] { updateDetectedFormat(); });
   connect(tags_, &QLineEdit::textEdited, this, [this] { saveSettings(); });
@@ -843,6 +843,9 @@ MainDock::~MainDock() {
 }
 
 void MainDock::refreshSources() {
+  // Clearing and rebuilding the list changes QComboBox's current index.  Do not
+  // let those temporary values overwrite a source selected by the user.
+  const QSignalBlocker blockSourceSignals(source_);
   const QString old = source_->currentData().toString();
   source_->clear();
   obs_enum_sources(
