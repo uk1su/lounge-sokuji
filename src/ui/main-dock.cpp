@@ -612,8 +612,12 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
   // refreshSources() blocks its programmatic index changes below.  This catches
   // every user selection route (mouse, keyboard, and accessibility controls)
   // instead of relying on the activated signal alone.
-  connect(source_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          [this](int) { saveSettings(); });
+  connect(source_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+    const QString selected = source_->currentData().toString();
+    if (!selected.isEmpty())
+      savedSource_ = selected;
+    saveSettings();
+  });
   connect(tags_, &QLineEdit::textChanged, this, [this] { updateDetectedFormat(); });
   connect(tags_, &QLineEdit::textEdited, this, [this] { saveSettings(); });
   connect(tags_, &QLineEdit::editingFinished, this, [this] {
@@ -723,7 +727,9 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
   loadSettings();
   refreshSources();
   QTimer::singleShot(1500, this, [this] {
-    if (!running_ && source_ && source_->count() <= 1)
+    if (!running_ && source_ &&
+        (source_->count() <= 1 ||
+         (!savedSource_.isEmpty() && source_->currentData().toString() != savedSource_)))
       refreshSources();
   });
 
@@ -860,7 +866,8 @@ void MainDock::refreshSources() {
       },
       source_);
   source_->addItem(tr("OBSキャンバス全体（ゲームが全画面の場合）"), "__canvas__");
-  const int found = source_->findData(old.isEmpty() ? savedSource_ : old);
+  const QString preferred = !savedSource_.isEmpty() ? savedSource_ : old;
+  const int found = source_->findData(preferred);
   if (found >= 0)
     source_->setCurrentIndex(found);
 }
@@ -2313,7 +2320,9 @@ void MainDock::syncDiscordCourse(const QString &course) {
 void MainDock::saveSettings() {
   QSettings s(configDirectory_ + "/settings.ini", QSettings::IniFormat);
   s.setValue("schema", 11);
-  s.setValue("sourceKey", source_->currentData());
+  const QString sourceKey =
+      !savedSource_.isEmpty() ? savedSource_ : source_->currentData().toString();
+  s.setValue("sourceKey", sourceKey);
   s.setValue("tags", tags_->text());
   s.setValue("discordUserId", configuredDiscordUserId());
   s.setValue("postToDiscordChannel", postDiscord_->isChecked());
