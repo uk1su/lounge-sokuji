@@ -2,6 +2,7 @@
 #include "course-aliases.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <string_view>
@@ -344,31 +345,43 @@ bool CourseRecognizer::isCourseScreen(const QImage &source) {
   if (source.isNull() || source.width() <= 0 || source.height() <= 0)
     return false;
 
-  auto samplePixel = [&](int x1920, int y1080) -> QRgb {
-    const int sx = std::clamp(static_cast<int>(std::lround(x1920 * double(source.width()) / 1920.0)),
+  auto sampleAvgRgb = [&](int x1920, int y1080) -> std::array<int, 3> {
+    const int cx = std::clamp(static_cast<int>(std::lround(x1920 * double(source.width()) / 1920.0)),
                               0, source.width() - 1);
-    const int sy = std::clamp(static_cast<int>(std::lround(y1080 * double(source.height()) / 1080.0)),
+    const int cy = std::clamp(static_cast<int>(std::lround(y1080 * double(source.height()) / 1080.0)),
                               0, source.height() - 1);
-    return source.pixel(sx, sy);
+    int rSum = 0, gSum = 0, bSum = 0, count = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+      const int sy = std::clamp(cy + dy, 0, source.height() - 1);
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int sx = std::clamp(cx + dx, 0, source.width() - 1);
+        const QRgb p = source.pixel(sx, sy);
+        rSum += qRed(p);
+        gSum += qGreen(p);
+        bSum += qBlue(p);
+        ++count;
+      }
+    }
+    return {rSum / count, gSum / count, bSum / count};
   };
 
   for (int x : {600, 960, 1300}) {
-    const QRgb top = samplePixel(x, 900);
-    if (qRed(top) > 45 || qGreen(top) > 45 || qBlue(top) > 45)
+    const auto top = sampleAvgRgb(x, 900);
+    if (top[0] > 55 || top[1] > 55 || top[2] > 55)
       return false;
-    const QRgb bot = samplePixel(x, 1060);
-    if (qRed(bot) > 45 || qGreen(bot) > 45 || qBlue(bot) > 45)
+    const auto bot = sampleAvgRgb(x, 1060);
+    if (bot[0] > 55 || bot[1] > 55 || bot[2] > 55)
       return false;
   }
 
   int grayCount = 0;
-  for (int y : {950, 1030}) {
+  for (int y : {956, 1024}) {
     for (int x : {600, 750, 900, 1050, 1200}) {
-      const QRgb p = samplePixel(x, y);
-      const int r = qRed(p), g = qGreen(p), b = qBlue(p);
+      const auto p = sampleAvgRgb(x, y);
+      const int r = p[0], g = p[1], b = p[2];
       const int minv = std::min({r, g, b});
       const int maxv = std::max({r, g, b});
-      if (minv >= 130 && maxv <= 210 && (maxv - minv) <= 18)
+      if (minv >= 120 && maxv <= 220 && (maxv - minv) <= 28)
         ++grayCount;
     }
   }
@@ -486,26 +499,83 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
     return matched;
 
   // Fallback for noisy/low-contrast banners: trim cup icon & right scene, upscale 2x,
-  // and stretch dark low-chroma glyphs onto clean white for WinRT OCR.
-  QImage cleanStrip = im.copy(470, 950, 930, 80)
-                          .scaled(1860, 160, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                          .convertToFormat(QImage::Format_ARGB32);
-  for (int y = 0; y < cleanStrip.height(); ++y) {
-    QRgb *line = reinterpret_cast<QRgb *>(cleanStrip.scanLine(y));
-    for (int x = 0; x < cleanStrip.width(); ++x) {
+  // estimate the gray strip background luminance, and stretch dark low-chroma glyphs onto white.
+  const QImage upStrip = im.copy(470, 950, 930, 80)
+                             .scaled(1860, 160, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_ARGB32);
+  const int stripW = upStrip.width();
+  const int stripH = upStrip.height();
+  int bgSum = 0;
+  int bgCount = 0;
+  for (int y = 0; y < stripH; ++y) {
+    if (y >= 10 && y < stripH - 10)
+      continue;
+    const QRgb *line = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
+    for (int x = 0; x < stripW; ++x) {
       const QRgb p = line[x];
       const int r = qRed(p), g = qGreen(p), b = qBlue(p);
       const int minv = std::min({r, g, b});
       const int maxv = std::max({r, g, b});
-      int v = 255;
-      if (maxv - minv <= 45) {
-        const int luma = (r + g + b) / 3;
-        v = std::clamp((luma - 55) * 255 / 60, 0, 255);
+      const int luma = (r + g + b) / 3;
+      if (maxv - minv <= 35 && luma >= 115 && luma <= 230) {
+        bgSum += luma;
+        ++bgCount;
       }
-      line[x] = qRgba(v, v, v, 255);
     }
   }
-  return matchCourseName(runOcr(cleanStrip));
+  const int bgLuma = bgCount > 0 ? (bgSum / bgCount) : 175;
+
+  auto buildStretchedStrip = [&](const std::vector<int> *sharpenedLuma, int lowOff, int highOff) {
+    QImage out(stripW, stripH, QImage::Format_ARGB32);
+    const int lowBound = std::max(0, bgLuma - lowOff);
+    const int denom = std::max(16, (bgLuma - highOff) - lowBound);
+    for (int y = 0; y < stripH; ++y) {
+      const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
+      QRgb *dstLine = reinterpret_cast<QRgb *>(out.scanLine(y));
+      for (int x = 0; x < stripW; ++x) {
+        const QRgb p = srcLine[x];
+        const int r = qRed(p), g = qGreen(p), b = qBlue(p);
+        const int minv = std::min({r, g, b});
+        const int maxv = std::max({r, g, b});
+        int v = 255;
+        if (maxv - minv <= 55) {
+          const int luma = sharpenedLuma ? (*sharpenedLuma)[size_t(y * stripW + x)] : (r + g + b) / 3;
+          v = std::clamp((luma - lowBound) * 255 / denom, 0, 255);
+        }
+        dstLine[x] = qRgba(v, v, v, 255);
+      }
+    }
+    return out;
+  };
+
+  if (auto matched = matchCourseName(runOcr(buildStretchedStrip(nullptr, 105, 30))))
+    return matched;
+
+  // Pass 3 fallback for blurry 720p/compressed streams: apply a light 3x3 unsharp mask before stretching.
+  std::vector<int> rawLuma(size_t(stripW * stripH));
+  for (int y = 0; y < stripH; ++y) {
+    const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
+    for (int x = 0; x < stripW; ++x) {
+      const QRgb p = srcLine[x];
+      rawLuma[size_t(y * stripW + x)] = (qRed(p) + qGreen(p) + qBlue(p)) / 3;
+    }
+  }
+  std::vector<int> sharpLuma(size_t(stripW * stripH));
+  for (int y = 0; y < stripH; ++y) {
+    for (int x = 0; x < stripW; ++x) {
+      int blurSum = 0;
+      for (int dy = -1; dy <= 1; ++dy) {
+        const int sy = std::clamp(y + dy, 0, stripH - 1);
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int sx = std::clamp(x + dx, 0, stripW - 1);
+          blurSum += rawLuma[size_t(sy * stripW + sx)];
+        }
+      }
+      const int center = rawLuma[size_t(y * stripW + x)];
+      sharpLuma[size_t(y * stripW + x)] = std::clamp(center * 2 - blurSum / 9, 0, 255);
+    }
+  }
+  return matchCourseName(runOcr(buildStretchedStrip(&sharpLuma, 95, 22)));
 #elif defined(__APPLE__)
   const QImage im = ensureHdArgb32(source);
   if (im.isNull())

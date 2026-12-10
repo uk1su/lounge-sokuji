@@ -5,6 +5,7 @@
 #include "result-gate.hpp"
 #include "score-digits.hpp"
 #include "session-store.hpp"
+#include <QBuffer>
 #include <QGuiApplication>
 #include <QElapsedTimer>
 #include <QFile>
@@ -432,6 +433,16 @@ void tests() {
             "course strip banner tolerates darker gray and slight chroma shift");
     require(!quickscore::CourseRecognizer::isCourseScreen(QImage(1920, 1080, QImage::Format_ARGB32)),
             "uninitialized black/white image handled cleanly");
+    {
+      QImage course720(1280, 720, QImage::Format_ARGB32);
+      course720.fill(QColor(12, 14, 16));
+      {
+        QPainter cp(&course720);
+        cp.fillRect(300, 630, 667, 60, QColor(148, 152, 144));
+      }
+      require(quickscore::CourseRecognizer::isCourseScreen(course720),
+              "720p course strip banner detected with slight noise and color shift");
+    }
 
     quickscore::CourseGate cg;
     require(!cg.observe(std::string("ウォーターパーク"), 100, false).has_value() &&
@@ -492,6 +503,25 @@ void tests() {
         const auto got = cr.recognize(img);
         require(got == std::optional<std::string>(expected),
                 "real course screenshot matched canonical name");
+
+        const QImage img720 =
+            img.scaled(1280, 720, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        require(quickscore::CourseRecognizer::isCourseScreen(img720),
+                "720p real course screenshot detected by isCourseScreen");
+        const auto got720 = cr.recognize(img720);
+        require(got720 == std::optional<std::string>(expected),
+                "720p real course screenshot matched canonical name");
+
+        QByteArray jpgBytes;
+        QBuffer jpgBuf(&jpgBytes);
+        jpgBuf.open(QIODevice::WriteOnly);
+        require(img720.save(&jpgBuf, "JPG", 65), "encode 720p course screenshot as JPEG Q65");
+        const QImage img720Jpg = QImage::fromData(jpgBytes, "JPG");
+        require(!img720Jpg.isNull() && quickscore::CourseRecognizer::isCourseScreen(img720Jpg),
+                "720p JPEG Q65 course screenshot detected by isCourseScreen");
+        const auto got720Jpg = cr.recognize(img720Jpg);
+        require(got720Jpg == std::optional<std::string>(expected),
+                "720p JPEG Q65 course screenshot matched canonical name");
       }
     }
   }

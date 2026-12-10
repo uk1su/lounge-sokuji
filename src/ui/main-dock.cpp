@@ -1128,6 +1128,7 @@ void MainDock::workerLoop() {
     try {
       QString courseName;
       if (CourseRecognizer::isCourseScreen(image)) {
+        result.courseScreenVisible = true;
         if (auto c = courseRec.recognize(image))
           courseName = QString::fromStdString(*c);
         result.standings.reserve(12);
@@ -1160,8 +1161,9 @@ void MainDock::receiveAnalysis(Analysis result, uint64_t generation, qint64 dura
   lastAnalysisMs_ = clock_.elapsed();
   latest_ = std::move(result);
   latestFrameReceivedAt_ = frameReceivedAt;
-  const bool highFreqNeeded = !latest_.detectedCourse.isEmpty() || latest_.layout.anchors >= 3 ||
-                              latest_.layout.visible || standingsStableCount_ > 0;
+  const bool highFreqNeeded = latest_.courseScreenVisible || !latest_.detectedCourse.isEmpty() ||
+                              latest_.layout.anchors >= 3 || latest_.layout.visible ||
+                              standingsStableCount_ > 0;
   capture_->setIntervalSeconds(highFreqNeeded ? 0.100f : 0.250f);
   if (!latest_.error.isEmpty()) {
     const auto error = latest_.error;

@@ -62,10 +62,10 @@ QImage cropNameHead(const QImage &frame, int row) {
       const QRgb px = frame.pixel(x, y);
       const int dist =
           std::abs(qRed(px) - bgR) + std::abs(qGreen(px) - bgG) + std::abs(qBlue(px) - bgB);
-      if (dist >= 140)
+      if (dist >= 105)
         ++fg;
     }
-    if (fg >= 4) {
+    if (fg >= 3) {
       if (x > kBaseX + 12)
         startX = std::min(kMaxScanX, std::max(kBaseX, x - 8));
       break;
@@ -80,6 +80,7 @@ QImage jevMontage(const QImage &frame) {
   QImage image(480, 448, QImage::Format_RGB32);
   image.fill(QColor(20, 20, 20));
   QPainter p(&image);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
   auto font = p.font();
   font.setPixelSize(13);
   font.setBold(true);
@@ -102,6 +103,7 @@ QImage jevSingleCell(const QImage &frame, int row) {
   QImage image(224, 144, QImage::Format_RGB32);
   image.fill(QColor(20, 20, 20));
   QPainter p(&image);
+  p.setRenderHint(QPainter::SmoothPixmapTransform, true);
   p.fillRect(QRect(4, 4, 216, 136), QColor(30, 30, 30));
   p.setPen(QPen(QColor(170, 170, 170), 2));
   p.drawRect(QRect(4, 4, 216, 136));
@@ -322,7 +324,7 @@ void JevApiReader::read(Analysis frame, std::vector<std::string> tags, Completio
                     unresolved.push_back(r);
                 }
               }
-              if (!unresolved.empty() && unresolved.size() <= 4 && !result.image.isNull()) {
+              if (!unresolved.empty() && unresolved.size() <= 6 && !result.image.isNull()) {
                 retryUnresolvedRows(std::move(result), std::move(tags), std::move(unresolved), 0,
                                     serial, std::move(done));
                 return;

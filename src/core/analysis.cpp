@@ -595,7 +595,7 @@ Analysis Analyzer::read(const QImage &source, const std::vector<std::string> &ta
   if (layoutOnly) {
     QImage fastSource = source;
     if (fastSource.width() != 1920 || fastSource.height() != 1080) {
-      fastSource = fastSource.scaled(1920, 1080, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+      fastSource = fastSource.scaled(1920, 1080, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
     const auto fmt = fastSource.format();
     const bool directRgba = (fmt == QImage::Format_RGBA8888 || fmt == QImage::Format_RGBA8888_Premultiplied ||
@@ -615,9 +615,9 @@ Analysis Analyzer::read(const QImage &source, const std::vector<std::string> &ta
       // A finish banner can dim the bottom rank without hiding its digits. Normalize
       // contrast per scanline, and require the visible 12 glyph to beat every other
       // rank template. This detects a real glyph; it never assigns a missing name.
-      if (out.layout.anchors == 11 && out.layout.pluses >= 10 && out.layout.anchor[11] < .65 &&
+      if (out.layout.anchors == 11 && out.layout.pluses >= 10 && out.layout.anchor[11] < .60 &&
           std::all_of(out.layout.anchor.begin(), out.layout.anchor.begin() + 11,
-                      [](double score) { return score >= .65; })) {
+                      [](double score) { return score >= .60; })) {
         double score = 0;
         if (reference_.visibleLastRankPixels(bits, stride, isRgba, &score)) {
           out.layout.anchor[11] = score;
@@ -627,7 +627,7 @@ Analysis Analyzer::read(const QImage &source, const std::vector<std::string> &ta
       if (out.layout.pluses <= 2 && out.layout.anchors >= 8 && out.layout.anchors < 12) {
         // Sorted cumulative standings (2R+) repeat rank badges on ties (e.g. 1,1,3 or 9,9,11).
         for (int row = 1; row < 12; ++row) {
-          if (out.layout.anchor[size_t(row)] >= .65)
+          if (out.layout.anchor[size_t(row)] >= .60)
             continue;
           double score = 0;
           if (reference_.visibleTiedRankPixels(bits, stride, isRgba, row, &score)) {

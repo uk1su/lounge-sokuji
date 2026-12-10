@@ -33,6 +33,7 @@ struct Analysis {
   StandingsScoreRead cumulativeScores;
   QString detectedCourse;
   QString error;
+  bool courseScreenVisible = false;
   bool finished_in_twelfth = false;
   bool complete() const {
     if (finished_in_twelfth) {

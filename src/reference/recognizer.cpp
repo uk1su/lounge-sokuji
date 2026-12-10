@@ -262,8 +262,8 @@ Result Recognizer::readLayoutOnlyPixels(const uint8_t* pixels, int stride, bool 
  if (!pixels || stride < width * 4)
   return r;
  for (int i = 0; i < 12; ++i) {
-  r.anchor[size_t(i)] = matchRoi(pixels, stride, isRgba, ranks_[size_t(i)], 837, row_y(i) - 30, false, true, 3, -3, 3);
-  if (r.anchor[size_t(i)] >= .65)
+  r.anchor[size_t(i)] = matchRoi(pixels, stride, isRgba, ranks_[size_t(i)], 837, row_y(i) - 30, false, true, 4, -4, 4);
+  if (r.anchor[size_t(i)] >= .60)
    ++r.anchors;
   // Early exit: even if all remaining rows matched, anchors could never reach 8
   // (minimum needed for visible >= 9 or cumulative tied-rank check >= 8).
@@ -273,8 +273,8 @@ Result Recognizer::readLayoutOnlyPixels(const uint8_t* pixels, int stride, bool 
  if (r.anchors >= 8) {
   for (int i = 0; i < 12; ++i) {
    const bool inv = yellowPixels(pixels, stride, isRgba, i);
-   r.plus[size_t(i)] = matchRoi(pixels, stride, isRgba, plus_, 1585, row_y(i) - 10, inv, false, 3, -3, 3);
-   if (r.plus[size_t(i)] >= .72)
+   r.plus[size_t(i)] = matchRoi(pixels, stride, isRgba, plus_, 1585, row_y(i) - 10, inv, true, 4, -4, 4);
+   if (r.plus[size_t(i)] >= .62)
     ++r.pluses;
   }
  }
