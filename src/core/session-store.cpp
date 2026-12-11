@@ -65,7 +65,8 @@ bool loadSession(const QString &path, Session &session, QJsonArray &audit, QStri
           {obj.value("rank").toInt(), obj.value("tag").toString().toStdString(), confidence});
     }
     restored.deferFirstRace(std::move(partial),
-                            root.value("pendingFirstRaceCourse").toString().toStdString());
+                            root.value("pendingFirstRaceCourse").toString().toStdString(),
+                            root.value("pendingFirstRaceSelfRank").toInt(0));
   }
   for (const auto &v : races) {
     const auto race = v.toObject();
@@ -84,13 +85,15 @@ bool loadSession(const QString &path, Session &session, QJsonArray &audit, QStri
     const std::string course = race.value("course").toString().toStdString();
     const int raceSpan = std::max(1, race.value("raceSpan").toInt(1));
     const std::string label = race.value("label").toString().toStdString();
-    if (raceSpan > 1 || !restored.commit(standings, corrected, nullptr, course)) {
+    const int selfRank = race.value("selfRank").toInt(0);
+    if (raceSpan > 1 || !restored.commit(standings, corrected, nullptr, course, selfRank)) {
       const auto pointsObj = race.value("points").toObject();
       if (!corrected || pointsObj.isEmpty())
         return fail();
       RaceResult rec;
       rec.number = race.value("number").toInt();
       rec.raceSpan = raceSpan;
+      rec.selfRank = (selfRank >= 1 && selfRank <= 12) ? selfRank : 0;
       rec.standings = std::move(standings);
       rec.corrected = true;
       rec.course = course;

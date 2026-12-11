@@ -643,8 +643,12 @@ Analysis Analyzer::read(const QImage &source, const std::vector<std::string> &ta
         out.image = fastSource.format() == QImage::Format_ARGB32
                         ? fastSource
                         : fastSource.convertToFormat(QImage::Format_ARGB32);
-        if (out.layout.anchors >= 11 && out.layout.pluses >= 9)
+        if (out.layout.anchors >= 11 && out.layout.pluses >= 9) {
           out.finished_in_twelfth = hasTwelfthFinishNotice(out.image);
+          out.selfRank = detectSelfRank(out.image);
+          if (out.selfRank == 0 && out.finished_in_twelfth)
+            out.selfRank = 12;
+        }
         if (out.layout.anchors == 12 && out.layout.pluses <= 2)
           out.cumulativeScores = readCumulativeScores(out.image);
       }
@@ -671,6 +675,9 @@ Analysis Analyzer::read(const QImage &source, const std::vector<std::string> &ta
             image.pixels.begin());
   out.layout = reference_.read(image);
   out.finished_in_twelfth = hasTwelfthFinishNotice(out.image);
+  out.selfRank = detectSelfRank(out.image);
+  if (out.selfRank == 0 && out.finished_in_twelfth)
+    out.selfRank = 12;
   if (!out.complete())
     return out;
 
@@ -1057,5 +1064,57 @@ void enforceTwelfthFinishNotice(Analysis &analysis, const std::vector<std::strin
   analysis.evidence[11].closestScore = 1.0;
   analysis.evidence[11].similarity = 1.0;
   analysis.evidence[11].method = QStringLiteral("自チーム12位確定通知");
+}
+
+int detectSelfRank(const QImage &frame1920) {
+  if (frame1920.isNull() || frame1920.width() < 100 || frame1920.height() < 100)
+    return 0;
+  QImage img = (frame1920.width() == 1920 && frame1920.height() == 1080)
+                   ? frame1920
+                   : frame1920.scaled(1920, 1080, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+  if (img.format() != QImage::Format_ARGB32 && img.format() != QImage::Format_RGB32)
+    img = img.convertToFormat(QImage::Format_ARGB32);
+
+  int bestRow = -1;
+  double bestYellow = -1e9;
+  double secondYellow = -1e9;
+  double bestR = 0.0, bestG = 0.0, bestB = 0.0;
+
+  for (int row = 0; row < 12; ++row) {
+    const int baseY = 85 + 78 * row;
+    double rSum = 0.0, gSum = 0.0, bSum = 0.0;
+    int count = 0;
+    for (int y = baseY + 2; y <= baseY + 5; ++y) {
+      for (int x = 1013; x < 1250; x += 6) {
+        const QRgb px = img.pixel(x, y);
+        rSum += qRed(px);
+        gSum += qGreen(px);
+        bSum += qBlue(px);
+        ++count;
+      }
+    }
+    if (count == 0)
+      continue;
+    const double ar = rSum / count;
+    const double ag = gSum / count;
+    const double ab = bSum / count;
+    const double yellow = 0.5 * (ar + ag) - ab;
+    if (yellow > bestYellow) {
+      secondYellow = bestYellow;
+      bestYellow = yellow;
+      bestRow = row;
+      bestR = ar;
+      bestG = ag;
+      bestB = ab;
+    } else if (yellow > secondYellow) {
+      secondYellow = yellow;
+    }
+  }
+
+  if (bestRow >= 0 && bestYellow >= 95.0 && (bestYellow - secondYellow) >= 35.0 &&
+      bestR >= 150.0 && bestG >= 130.0 && bestB <= 130.0) {
+    return bestRow + 1;
+  }
+  return 0;
 }
 } // namespace quickscore

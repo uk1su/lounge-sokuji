@@ -1429,7 +1429,11 @@ void MainDock::requestRecognition(const Analysis &captured) {
     const bool looksLikeRace1 = (preScores.validRows < 12 || preScores.totalPoints == 0);
     if (looksLikeRace1 && session_.races().empty() && !session_.hasPendingFirstRace()) {
       Session proposed = session_;
-      proposed.deferFirstRace(latest_.standings, currentCourse_.toStdString());
+      const int selfRank =
+          latest_.selfRank > 0
+              ? latest_.selfRank
+              : (latest_.finished_in_twelfth ? 12 : detectSelfRank(latest_.image));
+      proposed.deferFirstRace(latest_.standings, currentCourse_.toStdString(), selfRank);
       pendingFirstAudit_ = QJsonObject{
           {"race", 1},
           {"capturedAt", resultCapture_["frameReceivedAt"].toString(
@@ -2049,7 +2053,10 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   const QString raceCourse = courseOverride.has_value()
                                  ? *courseOverride
                                  : (!raw.detectedCourse.isEmpty() ? raw.detectedCourse : currentCourse_);
-  if (!proposed.commit(standings, corrected, nullptr, raceCourse.toStdString()))
+  const int selfRank = raw.selfRank > 0
+                           ? raw.selfRank
+                           : (raw.finished_in_twelfth ? 12 : detectSelfRank(raw.image));
+  if (!proposed.commit(standings, corrected, nullptr, raceCourse.toStdString(), selfRank))
     return false;
   audit.append(
       QJsonObject{{"race", int(proposed.effectiveRaceCount())},
@@ -2232,6 +2239,8 @@ QJsonObject MainDock::buildLoungePayload(bool postToDiscord, bool resetMatch) co
                         {"course", QString::fromStdString(race.course)},
                         {"points", pointsJson},
                         {"standings", standingsJson}};
+    if (race.selfRank >= 1 && race.selfRank <= 12)
+      raceObj.insert("self_rank", race.selfRank);
     if (!race.label.empty())
       raceObj.insert("label", QString::fromStdString(race.label));
     racesJson.append(raceObj);

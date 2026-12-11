@@ -33,6 +33,7 @@ struct Analysis {
   StandingsScoreRead cumulativeScores;
   QString detectedCourse;
   QString error;
+  int selfRank = 0;
   bool courseScreenVisible = false;
   bool finished_in_twelfth = false;
   bool complete() const {
@@ -81,6 +82,7 @@ void applyPlayerOverrides(Analysis &analysis, const std::vector<TagSample> &over
 bool resolveSingleDeficitRow(Analysis &analysis, const std::vector<std::string> &tags,
                              int playersPerTeam);
 void enforceTwelfthFinishNotice(Analysis &analysis, const std::vector<std::string> &tags);
+int detectSelfRank(const QImage &frame1920);
 QString formatScoreLine(const std::vector<std::string> &tags,
                         const std::map<std::string, int> &totals,
                         size_t raceCount,

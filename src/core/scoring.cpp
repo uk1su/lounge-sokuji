@@ -191,7 +191,7 @@ ValidationResult Session::validate(const std::vector<Standing> &standings) const
 }
 
 bool Session::commit(std::vector<Standing> standings, bool corrected, ValidationResult *failure,
-                     std::string course)
+                     std::string course, int selfRank)
 {
   auto validation = validate(standings);
   if (!validation.ok) {
@@ -201,6 +201,7 @@ bool Session::commit(std::vector<Standing> standings, bool corrected, Validation
   RaceResult race;
   race.raceSpan = 1;
   race.number = static_cast<int>(effectiveRaceCount()) + 1;
+  race.selfRank = (selfRank >= 1 && selfRank <= 12) ? selfRank : 0;
   race.points = scoreRace(standings);
   race.standings = std::move(standings);
   race.corrected = corrected;
@@ -234,10 +235,12 @@ bool Session::setRaceCourse(size_t index, std::string course)
   return true;
 }
 
-void Session::deferFirstRace(std::vector<Standing> partialStandings, std::string course)
+void Session::deferFirstRace(std::vector<Standing> partialStandings, std::string course,
+                             int selfRank)
 {
   if (!races_.empty() || pendingFirstRace_) return;
   pendingFirstRace_ = true;
+  pendingFirstRaceSelfRank_ = (selfRank >= 1 && selfRank <= 12) ? selfRank : 0;
   pendingFirstRaceStandings_ = std::move(partialStandings);
   pendingFirstRaceCourse_ = std::move(course);
 }
@@ -253,12 +256,14 @@ bool Session::resolvePendingFirstRaceManually(std::vector<Standing> standings, b
   }
   RaceResult race;
   race.number = 1;
+  race.selfRank = pendingFirstRaceSelfRank_;
   race.points = scoreRace(standings);
   race.standings = std::move(standings);
   race.corrected = corrected;
   race.course = std::move(pendingFirstRaceCourse_);
   races_.insert(races_.begin(), std::move(race));
   pendingFirstRace_ = false;
+  pendingFirstRaceSelfRank_ = 0;
   pendingFirstRaceStandings_.clear();
   pendingFirstRaceCourse_.clear();
   teamAdjustments_.clear();
@@ -292,6 +297,7 @@ bool Session::reconcileWithCumulativeTotals(const std::map<std::string, int> &ga
     RaceResult r1;
     r1.number = 1;
     r1.raceSpan = 1;
+    r1.selfRank = pendingFirstRaceSelfRank_;
     r1.corrected = true;
     r1.course = std::move(pendingFirstRaceCourse_);
     if (allNonNegative) {
@@ -316,6 +322,7 @@ bool Session::reconcileWithCumulativeTotals(const std::map<std::string, int> &ga
 
     races_.insert(races_.begin(), std::move(r1));
     pendingFirstRace_ = false;
+    pendingFirstRaceSelfRank_ = 0;
     pendingFirstRaceStandings_.clear();
     pendingFirstRaceCourse_.clear();
     renumberRaces();
@@ -539,6 +546,7 @@ void Session::reset()
   teamAdjustments_.clear();
   inGameScoreOffset_ = 0;
   pendingFirstRace_ = false;
+  pendingFirstRaceSelfRank_ = 0;
   pendingFirstRaceStandings_.clear();
   pendingFirstRaceCourse_.clear();
 }
@@ -569,6 +577,7 @@ std::string Session::toJson() const
   }
   out << "],\n  \"inGameScoreOffset\": " << inGameScoreOffset_
       << ",\n  \"pendingFirstRace\": " << (pendingFirstRace_ ? "true" : "false")
+      << ",\n  \"pendingFirstRaceSelfRank\": " << pendingFirstRaceSelfRank_
       << ",\n  \"pendingFirstRaceCourse\": \"" << escapeJson(pendingFirstRaceCourse_)
       << "\",\n  \"pendingFirstRaceStandings\": [";
   for (size_t j = 0; j < pendingFirstRaceStandings_.size(); ++j) {
@@ -588,8 +597,10 @@ std::string Session::toJson() const
   for (size_t i = 0; i < races_.size(); ++i) {
     const auto &race = races_[i];
     if (i) out << ',';
-    out << "\n    {\"number\": " << race.number << ", \"raceSpan\": " << std::max(1, race.raceSpan)
-        << ", \"label\": \"" << escapeJson(race.label) << "\", \"corrected\": "
+    out << "\n    {\"number\": " << race.number << ", \"raceSpan\": " << std::max(1, race.raceSpan);
+    if (race.selfRank >= 1 && race.selfRank <= 12)
+      out << ", \"selfRank\": " << race.selfRank;
+    out << ", \"label\": \"" << escapeJson(race.label) << "\", \"corrected\": "
         << (race.corrected ? "true" : "false") << ", \"course\": \""
         << escapeJson(race.course) << "\", \"points\": {";
     bool firstPt = true;

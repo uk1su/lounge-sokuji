@@ -82,11 +82,38 @@ void tests() {
   QString error;
   QJsonArray audit{QJsonObject{{"raw", "retained"}}};
   const auto path = dir.path() + "/session.json";
+  require(session.commit(rows, false, nullptr, "", 4), "commit second fixture with selfRank");
+  Session selfRankSession;
+  selfRankSession.configure({"A", "B"}, 6);
+  require(selfRankSession.commit(rows, false, nullptr, "コースA", 6), "commit with selfRank=6");
+  auto partialSelf = rows;
+  partialSelf[0].tag.clear();
+  partialSelf[0].confidence = 0;
+  Session deferredSelf;
+  deferredSelf.configure({"A", "B"}, 6);
+  deferredSelf.deferFirstRace(partialSelf, "コースB", 3);
+  require(deferredSelf.pendingFirstRaceSelfRank() == 3, "pendingFirstRaceSelfRank preserved");
+  require(deferredSelf.resolvePendingFirstRaceManually(rows, true), "resolve pending 1R");
+  require(deferredSelf.races().size() == 1 && deferredSelf.races()[0].selfRank == 3,
+          "resolved 1R preserves selfRank");
+
+  {
+    QImage darkFrame(1920, 1080, QImage::Format_ARGB32);
+    darkFrame.fill(QColor(40, 40, 35));
+    require(detectSelfRank(darkFrame) == 0, "all dark rows return 0");
+    QPainter p(&darkFrame);
+    const int baseY = 85 + 78 * 5; // 6th place (0-based row 5)
+    p.fillRect(1010, baseY, 260, 50, QColor(255, 250, 0));
+    p.end();
+    require(detectSelfRank(darkFrame) == 6, "yellow highlight on row 5 returns rank 6");
+  }
+
   require(storeSession(path, session, audit, error), "atomic save");
   Session restored;
   QJsonArray readAudit;
   require(loadSession(path, restored, readAudit, error), "restore");
   require(restored.totals() == session.totals() && readAudit == audit, "restored totals and audit");
+  require(restored.races().size() == 2 && restored.races()[1].selfRank == 4, "restored selfRank=4");
 
   Session deferred;
   deferred.configure({"A", "B"}, 6);
@@ -110,7 +137,7 @@ void tests() {
   broken.write("{bad");
   broken.close();
   require(!loadSession(path, restored, readAudit, error), "corrupt file rejected");
-  require(restored.races().size() == 1, "restore transactional");
+  require(restored.races().size() == 2, "restore transactional");
   QImage pattern(24, 40, QImage::Format_Grayscale8);
   for (int y = 0; y < 40; ++y)
     for (int x = 0; x < 24; ++x)

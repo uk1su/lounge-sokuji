@@ -23,6 +23,7 @@ struct ValidationResult {
 struct RaceResult {
   int number{};
   int raceSpan{1};
+  int selfRank{0};
   std::vector<Standing> standings;
   std::map<std::string, int> points;
   bool corrected{};
@@ -42,11 +43,12 @@ public:
   bool renameTags(const std::vector<std::string> &newTags);
   ValidationResult validate(const std::vector<Standing> &standings) const;
   bool commit(std::vector<Standing> standings, bool corrected, ValidationResult *failure = nullptr,
-              std::string course = {});
+              std::string course = {}, int selfRank = 0);
   bool replaceRace(size_t index, std::vector<Standing> standings, bool corrected,
                    ValidationResult *failure = nullptr);
   bool setRaceCourse(size_t index, std::string course);
-  void deferFirstRace(std::vector<Standing> partialStandings, std::string course = {});
+  void deferFirstRace(std::vector<Standing> partialStandings, std::string course = {},
+                      int selfRank = 0);
   void setPendingFirstRaceCourse(std::string course) { pendingFirstRaceCourse_ = std::move(course); }
   bool resolvePendingFirstRaceManually(std::vector<Standing> standings, bool corrected,
                                        ValidationResult *failure = nullptr);
@@ -67,6 +69,7 @@ public:
   bool hasAutoConfirmedRace() const;
   bool hasPendingFirstRace() const { return pendingFirstRace_; }
   const std::string &pendingFirstRaceCourse() const { return pendingFirstRaceCourse_; }
+  int pendingFirstRaceSelfRank() const { return pendingFirstRaceSelfRank_; }
   const std::vector<Standing> &pendingFirstRaceStandings() const {
     return pendingFirstRaceStandings_;
   }
@@ -86,6 +89,7 @@ private:
   std::map<std::string, int> teamAdjustments_;
   int inGameScoreOffset_{0};
   bool pendingFirstRace_{false};
+  int pendingFirstRaceSelfRank_{0};
   std::vector<Standing> pendingFirstRaceStandings_;
   std::string pendingFirstRaceCourse_;
 };
