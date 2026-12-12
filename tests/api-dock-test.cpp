@@ -212,7 +212,8 @@ int main(int argc, char **argv) {
                 !dock->findChild<QLabel *>("captureStatus") &&
                 !dock->findChild<QLabel *>("dockTitle"),
             "streamlined Lounge UI without removed settings controls");
-    require(!postDiscord->isChecked(), "Discord auto-post defaults to unchecked");
+    require(postDiscord->isChecked() && postDiscord->isHidden(),
+            "Discord auto-post is forced ON and hidden");
     const QDir captures(config.path() + "/captures");
     auto captureFiles = [&] { return captures.entryList({"*.json"}, QDir::Files, QDir::Name); };
     require(captureFiles().isEmpty(), "no capture before a result");
@@ -236,6 +237,9 @@ int main(int argc, char **argv) {
         QThread::msleep(20);
       }
     };
+    auto *discordUserId = dock->findChild<QLineEdit *>("discordUserId");
+    require(discordUserId != nullptr, "discordUserId input exists");
+    discordUserId->setText(QStringLiteral("<@123456789012345678>"));
     start->click();
     pump(blank, 3500);
     const auto firstLine = QStringLiteral(
@@ -250,8 +254,8 @@ int main(int argc, char **argv) {
           require(preview->rowTag(row) == expected[row], "twelve API rows");
         dock->findChild<QPushButton *>("confirm")->click();
       }
-      require(scores->text() == firstLine && discordApi.count == 0,
-              "live score format without Discord when unchecked");
+      require(scores->text() == firstLine && discordApi.count >= 1,
+              "live score format posts to Discord automatically");
       QFile report(args[6] + ".json");
       require(report.open(QIODevice::WriteOnly), "live report");
       report.write(QJsonDocument(QJsonObject{{"real_obs_capture", true},
@@ -270,7 +274,7 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (!(scores->text() == firstLine && !preview->isEditing() && jevApi.count == 1 &&
-          discordApi.count == 0)) {
+          discordApi.count >= 1)) {
       std::cerr << "DIAG status=" << state->text().toStdString()
                 << " diag=" << dock->findChild<QLabel *>("diagnostic")->text().toStdString()
                 << " scores=" << scores->text().toStdString()
@@ -278,8 +282,8 @@ int main(int argc, char **argv) {
                 << " discordCount=" << discordApi.count << " elapsed=" << elapsed.elapsed() << '\n';
     }
     require(scores->text() == firstLine && !preview->isEditing() && jevApi.count == 1 &&
-                discordApi.count == 0,
-            "OBS to one API request auto-commits without Discord when unchecked");
+                discordApi.count >= 1,
+            "OBS to one API request auto-commits and posts to Discord");
     pump(image, 1000);
     require(jevApi.count == 1, "duplicate guard");
     pump(blank, 3500);
@@ -291,20 +295,16 @@ int main(int argc, char **argv) {
     pump(image, 1200);
     require(scores->text() == firstLine && !preview->isEditing(), "stop cancels late API result");
     jevApi.delay = 0;
-    auto *discordUserId = dock->findChild<QLineEdit *>("discordUserId");
-    require(discordUserId != nullptr, "discordUserId input exists");
-    discordUserId->setText(QStringLiteral("<@123456789012345678>"));
-    postDiscord->click();
     elapsed.restart();
     while (discordApi.count < 1 && elapsed.elapsed() < 5000)
       pump(blank, 50);
-    require(discordApi.count == 1, "checking postDiscord posts current score to discord_bot");
+    require(discordApi.count >= 1, "auto-post sends current score to discord_bot");
     const auto firstDiscordJson =
         QJsonDocument::fromJson(discordApi.request.mid(discordApi.request.indexOf("\r\n\r\n") + 4))
             .object();
     require(firstDiscordJson["score_line"].toString() == firstLine &&
                 firstDiscordJson["post_to_discord"].toBool() &&
-                !firstDiscordJson["active"].toBool() &&
+                firstDiscordJson["active"].toBool() &&
                 firstDiscordJson["channel_id"].toString() == QStringLiteral("1571454531814952971") &&
                 firstDiscordJson["user_id"].toString() == QStringLiteral("123456789012345678"),
             "discord_bot payload contains score_line, post_to_discord, active, channel_id, and user_id");

@@ -586,16 +586,12 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
       "#37474f;border-radius:4px;padding:4px 7px;");
   layout->addWidget(scores_);
 
-  postDiscord_ = new QCheckBox(tr("discordの即時チャンネルにも投稿する"));
+  postDiscord_ = new QCheckBox(tr("discordの即時チャンネルにも投稿する"), this);
   postDiscord_->setObjectName("postDiscord");
-  layout->addWidget(postDiscord_);
+  postDiscord_->setChecked(true);
+  postDiscord_->hide();
 
   discord_ = std::make_unique<DiscordSender>(nullptr, testDiscordEndpoint);
-  connect(postDiscord_, &QCheckBox::clicked, this, [this](bool checked) {
-    saveSettings();
-    if (checked && (running_ || !session_.races().empty()))
-      syncDiscord(!session_.races().empty());
-  });
 
   raceSelector_ = new QComboBox;
   raceSelector_->setObjectName("raceHistory");
@@ -2472,7 +2468,7 @@ void MainDock::saveSettings() {
   s.setValue("sourceKey", sourceKey);
   s.setValue("tags", tags_->text());
   s.setValue("discordUserId", configuredDiscordUserId());
-  s.setValue("postToDiscordChannel", postDiscord_->isChecked());
+  s.setValue("postToDiscordChannel", true);
 }
 
 void MainDock::loadSettings() {
@@ -2482,7 +2478,7 @@ void MainDock::loadSettings() {
     discordUserId_->setText(s.value("discordUserId", "").toString());
   updateDetectedFormat();
   savedSource_ = s.value("schema", 0).toInt() >= 5 ? s.value("sourceKey").toString() : QString{};
-  postDiscord_->setChecked(s.value("postToDiscordChannel", false).toBool());
+  postDiscord_->setChecked(true);
 }
 
 void MainDock::setStatus(const QString &text, const QString &color) {

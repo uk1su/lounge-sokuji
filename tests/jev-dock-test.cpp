@@ -130,7 +130,8 @@ int main(int argc, char **argv) {
     auto *stop = dock->findChild<QPushButton *>("stop");
     require(start && stop && scores && state && preview, "native widgets");
     auto *postDiscord = dock->findChild<QCheckBox *>("postDiscord");
-    require(postDiscord && !postDiscord->isChecked(), "Discord post defaults to unchecked");
+    require(postDiscord && postDiscord->isChecked() && postDiscord->isHidden(),
+            "Discord post is forced ON and hidden");
     require(!dock->findChild<QComboBox *>("recognitionMode") &&
                 !dock->findChild<QLineEdit *>("geminiKey") &&
                 !dock->findChild<QCheckBox *>("autoCommit") &&
@@ -253,9 +254,8 @@ int main(int argc, char **argv) {
     session.close();
     require(audit.size() == 1 && audit[0].toObject()["capture"].toObject() == firstCapture,
             "committed race links to the exact frozen frame");
-    postDiscord->click();
     pump(image, 500);
-    require(discordApi.count == 1, "postDiscord sends current Lounge score once");
+    require(discordApi.count >= 1, "auto-post sends current Lounge score");
     const auto sent =
         QJsonDocument::fromJson(discordApi.request.mid(discordApi.request.indexOf("\r\n\r\n") + 4))
             .object();
