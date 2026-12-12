@@ -745,7 +745,7 @@ MainDock::MainDock(QString directory, QWidget *parent, QUrl testDiscordEndpoint,
       tags_->setText(tags.join(", "));
     }
     updateDetectedFormat();
-    setStatus(tr("準備完了。開始後、リザルト以外の画面を3秒映すと自動集計を待機します。"));
+    setStatus(tr("準備完了。「集計開始」を押してレースを進めてください。"));
   }
 
   char *path = obs_module_file("templates.mkr");
@@ -1046,7 +1046,7 @@ void MainDock::startAggregation() {
     w->setEnabled(false);
   start_->setEnabled(false);
   stop_->setEnabled(true);
-  setStatus(tr("映像を確認中（リザルト以外を3秒映すと自動待機）"));
+  setStatus(tr("開始準備中（リザルト以外の画面を3秒映すと自動で待機します）"));
   saveSettings();
   updateScores();
   syncDiscord(false);
@@ -1224,7 +1224,7 @@ void MainDock::receiveAnalysis(Analysis result, uint64_t generation, qint64 dura
   }
   const bool readerBusy = api_->busy();
   if (readerBusy) {
-    setStatus(tr("リザルトを判定しています。停止で中断できます。"));
+    setStatus(tr("リザルトを判定中…（「集計停止」で中断）"));
   } else if (stable && !requestIssued_) {
     standingsStableCount_ = 0;
     standingsLastTotal_ = -1;
@@ -1276,12 +1276,12 @@ void MainDock::receiveAnalysis(Analysis result, uint64_t generation, qint64 dura
     setStatus(tr("このリザルトは処理済みです。次のレースを待機中。"));
   } else if (!gate_.armed()) {
     standingsStableCount_ = 0;
-    setStatus(tr("開始準備：リザルト以外を3秒映すか「現在のリザルトを確認」を押してください。"));
+    setStatus(tr("開始準備中（リザルト以外の画面を3秒映すと自動で待機します）"));
   } else if (!latest_.layout.visible) {
     standingsStableCount_ = 0;
-    setStatus(tr("リザルト待機中。"));
+    setStatus(tr("リザルト待機中"));
   } else {
-    setStatus(tr("リザルトの安定を待機中（12順位・加点記号を確認しています）。"));
+    setStatus(tr("リザルト検出中（画面の安定を待っています）"));
   }
 }
 
@@ -1305,7 +1305,7 @@ void MainDock::requestRetryRecognition() {
   retryRead_->setEnabled(false);
   confirm_->setEnabled(false);
   preview_->setEnabled(false);
-  setStatus(tr("リザルトを再判定しています。"));
+  setStatus(tr("リザルトを再判定中…"));
   const auto manualSelections = currentEditorStandings();
   api_->read(captured, session_.tags(),
              [this, generation, mode, editIdx, manualSelections](Analysis result) {
@@ -1436,7 +1436,7 @@ void MainDock::requestRecognition(const Analysis &captured) {
       }
       const auto storageError = status_->text();
       review(latest_);
-      setStatus(storageError + tr(" 保存先を確認し「確認した内容で集計」で再試行できます。"),
+      setStatus(storageError + tr(" 保存先を確認し「この内容で集計する」で再試行できます。"),
                 "#ff8a80");
       return;
     }
@@ -1466,23 +1466,21 @@ void MainDock::requestRecognition(const Analysis &captured) {
         updatePreview(captured.image, latest_.standings);
         if (postDiscord_->isChecked())
           syncDiscord(true);
-        setStatus(tr("1レース目で未一致・エラーがあったため保留しました（名前修正待ち）。2レース"
-                     "目以降を継続し、名前が直り次第 総合順位表から自動回収します。"),
+        setStatus(tr("1レース目を保留しました（2レース目以降の得点から自動で確定します）。"),
                   "#ffb74d");
         return;
       }
     }
     review(latest_);
     if (!error.isEmpty())
-      setStatus(error + tr(" 下の12人のチームを選び「確認した内容で集計」を押してください。"),
+      setStatus(error + tr(" 右のバッジからチームを選び「この内容で集計する」を押してください。"),
                 "#ffb74d");
     else
-      setStatus(tr("読み取れない文字またはチーム人数の不一致があります。下の結果を確認してくだ"
-                   "さい。"),
+      setStatus(tr("未一致または人数不一致があります。右のバッジを確認し「この内容で集計する」を押してください。"),
                 "#ffb74d");
   };
 
-  setStatus(tr("12人のチームを判定中です。停止で中断できます。"));
+  setStatus(tr("12人のチームを判定中…（「集計停止」で中断）"));
   api_->read(captured, session_.tags(), std::move(completion));
 }
 
@@ -1802,7 +1800,7 @@ void MainDock::openRaceEditorByData(int data) {
   const auto &race = session_.races()[size_t(data)];
   if (race.raceSpan > 1) {
     QMessageBox::information(this, tr("修正不可"),
-                             tr("途中開始時に取り込んだ合計（%1）は個別の12人順位を持たないため編集対象外です。")
+                             tr("自動補完されたレース（%1）は個別の12人順位を持たないため編集対象外です。")
                                  .arg(QString::fromStdString(race.label)));
     return;
   }
