@@ -76,9 +76,114 @@ bool trySolveUnknownStandings(const std::vector<Standing> &partial,
     }
     return false;
   };
-  return dfs(dfs, 0);
+  if (dfs(dfs, 0))
+    return true;
+
+  // Fallback when an overflow team has a misnamed player ranked ahead of real teammates:
+  // allow reassigning rows from overflow teams to deficit teams ONLY if the resulting
+  // 12-player assignment matching targetPoints is strictly unique.
+  std::map<std::string, int> rawCounts;
+  for (const auto &t : tags) rawCounts[t] = 0;
+  for (const auto &s : partial) {
+    if (!s.tag.empty() && allowed.count(s.tag))
+      ++rawCounts[s.tag];
+  }
+  std::vector<std::string> deficitTags;
+  std::set<std::string> overflowTags;
+  for (const auto &t : tags) {
+    if (rawCounts[t] < playersPerTeam) deficitTags.push_back(t);
+    else if (rawCounts[t] > playersPerTeam) overflowTags.insert(t);
+  }
+  if (deficitTags.empty() || overflowTags.empty())
+    return false;
+
+  std::vector<size_t> candidateRows;
+  std::map<std::string, int> baseCount;
+  std::map<std::string, int> basePoints = targetPoints;
+  for (const auto &t : tags) baseCount[t] = playersPerTeam;
+
+  std::vector<Standing> baseSolved = partial;
+  for (size_t i = 0; i < 12; ++i) {
+    baseSolved[i].rank = int(i + 1);
+    const auto &tag = partial[i].tag;
+    if (!tag.empty() && allowed.count(tag) && !overflowTags.count(tag) &&
+        partial[i].confidence >= 0.75) {
+      --baseCount[tag];
+      basePoints[tag] -= kMarioKartPoints[i];
+      if (baseCount[tag] < 0 || basePoints[tag] < 0)
+        return false;
+    } else {
+      candidateRows.push_back(i);
+    }
+  }
+  std::vector<std::string> flexTags = deficitTags;
+  for (const auto &t : overflowTags)
+    flexTags.push_back(t);
+
+  int solutionCount = 0;
+  std::vector<Standing> uniqueSolution;
+  std::vector<Standing> work = baseSolved;
+  auto uniqueDfs = [&](auto &self, size_t idx) -> void {
+    if (solutionCount > 1)
+      return;
+    if (idx == candidateRows.size()) {
+      for (const auto &t : tags) {
+        if (baseCount[t] != 0 || basePoints[t] != 0)
+          return;
+      }
+      ++solutionCount;
+      if (solutionCount == 1)
+        uniqueSolution = work;
+      return;
+    }
+    const size_t row = candidateRows[idx];
+    const int pts = kMarioKartPoints[row];
+    for (const auto &t : flexTags) {
+      if (baseCount[t] <= 0 || basePoints[t] < pts)
+        continue;
+      --baseCount[t];
+      basePoints[t] -= pts;
+      work[row].tag = t;
+      work[row].confidence = 1.0;
+      self(self, idx + 1);
+      basePoints[t] += pts;
+      ++baseCount[t];
+    }
+  };
+  uniqueDfs(uniqueDfs, 0);
+  if (solutionCount == 1) {
+    solved = std::move(uniqueSolution);
+    return true;
+  }
+  return false;
 }
 } // namespace
+
+bool reconstructFirstRaceFromPreScores(const std::vector<Standing> &currentStandings,
+                                       const std::array<int, 12> &prePoints,
+                                       std::vector<Standing> &outRace1Standings)
+{
+  if (currentStandings.size() != 12)
+    return false;
+  std::vector<Standing> recovered(12);
+  std::array<bool, 12> usedRank{};
+  for (size_t i = 0; i < 12; ++i) {
+    const int pts = prePoints[i];
+    int foundRank = 0;
+    for (int r = 1; r <= 12; ++r) {
+      if (kMarioKartPoints[size_t(r - 1)] == pts) {
+        foundRank = r;
+        break;
+      }
+    }
+    if (foundRank == 0 || usedRank[size_t(foundRank - 1)])
+      return false;
+    usedRank[size_t(foundRank - 1)] = true;
+    recovered[size_t(foundRank - 1)] = {foundRank, currentStandings[i].tag, 1.0};
+  }
+  outRace1Standings = std::move(recovered);
+  return true;
+}
 
 std::map<std::string, int> scoreRace(const std::vector<Standing> &standings)
 {
@@ -271,6 +376,39 @@ bool Session::resolvePendingFirstRaceManually(std::vector<Standing> standings, b
   return true;
 }
 
+bool Session::resolvePendingFirstRaceFromPreScores(const std::vector<Standing> &currentStandings,
+                                                   const std::array<int, 12> &prePoints,
+                                                   bool *exactStandings)
+{
+  if (exactStandings) *exactStandings = false;
+  if (!pendingFirstRace_ || !races_.empty() || currentStandings.size() != 12)
+    return false;
+
+  std::vector<Standing> recovered;
+  if (reconstructFirstRaceFromPreScores(currentStandings, prePoints, recovered) &&
+      validate(recovered).ok) {
+    if (resolvePendingFirstRaceManually(std::move(recovered), true)) {
+      if (exactStandings) *exactStandings = true;
+      return true;
+    }
+  }
+
+  int sum = 0;
+  std::map<std::string, int> priorTotals;
+  for (const auto &t : tags_)
+    priorTotals[t] = 0;
+  for (size_t i = 0; i < 12; ++i) {
+    if (prePoints[i] < 0)
+      return false;
+    sum += prePoints[i];
+    if (priorTotals.count(currentStandings[i].tag))
+      priorTotals[currentStandings[i].tag] += prePoints[i];
+  }
+  if (sum != 82)
+    return false;
+  return reconcileWithCumulativeTotals(priorTotals, 1);
+}
+
 bool Session::reconcileWithCumulativeTotals(const std::map<std::string, int> &gameTotals,
                                             int gameRaceCount, bool *changed)
 {
@@ -353,8 +491,8 @@ bool Session::reconcileWithCumulativeTotals(const std::map<std::string, int> &ga
       summary.raceSpan = priorRaces;
       summary.corrected = true;
       summary.points = std::move(priorPoints);
-      summary.label = priorRaces == 1 ? std::string("1R合計")
-                                      : ("1〜" + std::to_string(priorRaces) + "R合計");
+      summary.label = priorRaces == 1 ? std::string()
+                                      : ("1〜" + std::to_string(priorRaces));
       races_.insert(races_.begin(), std::move(summary));
       teamAdjustments_.clear();
       renumberRaces();
@@ -473,8 +611,8 @@ bool Session::importPriorSummary(int priorRaces, const std::map<std::string, int
   summary.points = std::move(cleanTotals);
   summary.label = !label.empty() ? std::move(label)
                                  : (priorRaces == 1
-                                        ? std::string("1R合計")
-                                        : ("1〜" + std::to_string(priorRaces) + "R合計"));
+                                        ? std::string()
+                                        : ("1〜" + std::to_string(priorRaces)));
   races_.push_back(std::move(summary));
   teamAdjustments_.clear();
   renumberRaces();

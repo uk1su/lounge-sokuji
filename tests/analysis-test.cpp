@@ -642,7 +642,7 @@ void tests() {
     require(loaded.inGameScoreOffset() == 164, "inGameScoreOffset preserved");
     require(loaded.effectiveRaceCount() == 3, "effectiveRaceCount preserved across reload");
     require(loaded.races().size() == 2 && loaded.races()[0].raceSpan == 2 &&
-                loaded.races()[0].label == "1〜2R合計" && loaded.races()[1].number == 3,
+                loaded.races()[0].label == "1〜2" && loaded.races()[1].number == 3,
             "summary race metadata and race numbering preserved");
     require(loaded.totals() == s.totals(), "totals preserved across session store");
   }
@@ -673,6 +673,21 @@ int main(int argc, char **argv) {
     }
     if (args.size() == 2 && args[1] == "--self-test") {
       tests();
+      return 0;
+    }
+    if (args.size() == 3 && args[1] == "--pre-scores") {
+      const QImage img(args[2]);
+      require(!img.isNull(), "load image for pre-scores");
+      const auto scores = readCumulativeScores(img);
+      QJsonArray arr;
+      for (int r = 0; r < 12; ++r)
+        arr.append(scores.rows[size_t(r)].points);
+      std::cout << QJsonDocument(QJsonObject{{"validRows", scores.validRows},
+                                             {"totalPoints", scores.totalPoints},
+                                             {"points", arr}})
+                       .toJson(QJsonDocument::Compact)
+                       .constData()
+                << '\n';
       return 0;
     }
     if (args.size() == 4 && args[1] == "--render-overlay") {

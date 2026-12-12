@@ -1557,10 +1557,14 @@ void MainDock::requestStandingsVerification(const Analysis &captured) {
         setStatus(
             tr("総合順位表から1レース目を逆算・自動回収し、第%1レースまで同期しました。")
                 .arg(impliedRaces));
-      else if (prependedRace)
+      else if (prependedRace) {
+        const auto &front = session_.races().front();
+        const QString frontLabel =
+            front.label.empty() ? QString::number(front.number) : QString::fromStdString(front.label);
         setStatus(tr("総合順位表から途中開始前の合計点（%1）を補完し、第%2レースまで同期しました。")
-                      .arg(QString::fromStdString(session_.races().front().label))
+                      .arg(frontLabel)
                       .arg(impliedRaces));
+      }
       else if (changed)
         setStatus(tr("総合順位表で検算し、序盤のズレを自動補正しました（第%1レース時点）。")
                       .arg(impliedRaces));
@@ -2012,29 +2016,86 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   auto audit = audit_;
   QString note;
 
+  bool recoveredPending1R = false;
   if (!raw.image.isNull() && standings.size() == 12) {
     const StandingsScoreRead preScores = readCumulativeScores(raw.image);
     if (preScores.validRows == 12) {
+      std::array<int, 12> prePoints{};
+      for (size_t r = 0; r < 12; ++r)
+        prePoints[r] = preScores.rows[r].points;
+
       const int effBefore = int(proposed.effectiveRaceCount());
-      if (proposed.races().empty() && !proposed.hasPendingFirstRace()) {
+      if (proposed.hasPendingFirstRace() && proposed.races().empty()) {
+        bool exactStandings = false;
+        if (preScores.totalPoints == 82 &&
+            proposed.resolvePendingFirstRaceFromPreScores(standings, prePoints, &exactStandings)) {
+          recoveredPending1R = true;
+          QJsonObject entry = pendingFirstAudit_;
+          if (entry.isEmpty())
+            entry = QJsonObject{{"race", 1}};
+          entry.insert("corrected", true);
+          entry.insert("reconciledFrom", exactStandings ? QStringLiteral("preScoresExact")
+                                                        : QStringLiteral("preScoresTotals"));
+          entry.insert("reconciledAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+          audit.prepend(entry);
+          note = tr("レース前得点から1レース目を自動確定し、第2レースを集計しました。");
+        }
+      } else if (proposed.hasPendingFirstRace() && !proposed.races().empty()) {
+        if (preScores.totalPoints == 82 * effBefore) {
+          std::map<std::string, int> preTotals;
+          for (const auto &t : proposed.tags())
+            preTotals[t] = 0;
+          for (size_t r = 0; r < 12; ++r)
+            preTotals[standings[r].tag] += prePoints[r];
+          if (proposed.reconcileWithCumulativeTotals(preTotals, effBefore)) {
+            recoveredPending1R = true;
+            QJsonObject entry = pendingFirstAudit_;
+            if (entry.isEmpty())
+              entry = QJsonObject{{"race", 1}};
+            entry.insert("corrected", true);
+            entry.insert("reconciledFrom", QStringLiteral("preScoresTotals"));
+            entry.insert("reconciledAt",
+                         QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+            audit.prepend(entry);
+            note = tr("レース前得点から1レース目を自動確定し、第%1レースを集計しました。")
+                       .arg(effBefore + 1);
+          }
+        }
+      } else if (proposed.races().empty() && !proposed.hasPendingFirstRace()) {
         if (preScores.totalPoints > 0 && (preScores.totalPoints % 82) == 0) {
           const int priorRaces = preScores.totalPoints / 82;
-          std::map<std::string, int> priorTotals;
-          for (const auto &t : proposed.tags())
-            priorTotals[t] = 0;
-          for (size_t r = 0; r < 12; ++r)
-            priorTotals[standings[r].tag] += preScores.rows[r].points;
-          if (proposed.importPriorSummary(priorRaces, priorTotals)) {
-            const auto &summary = proposed.races().front();
+          std::vector<Standing> recovered1R;
+          if (priorRaces == 1 &&
+              reconstructFirstRaceFromPreScores(standings, prePoints, recovered1R) &&
+              proposed.validate(recovered1R).ok &&
+              proposed.commit(recovered1R, true, nullptr, {}, detectSelfRank(raw.image))) {
             audit.append(QJsonObject{
-                {"race", summary.number},
-                {"raceSpan", summary.raceSpan},
-                {"label", QString::fromStdString(summary.label)},
+                {"race", 1},
                 {"corrected", true},
+                {"importedFrom", QStringLiteral("preScoresExact")},
                 {"importedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
-            note = tr("途中開始（%1）の総合点を自動取り込みし、第%2レースを集計しました。")
-                       .arg(QString::fromStdString(summary.label))
-                       .arg(priorRaces + 1);
+            note = tr("レース前得点から1レース目を自動補完し、第2レースを集計しました。");
+          } else {
+            std::map<std::string, int> priorTotals;
+            for (const auto &t : proposed.tags())
+              priorTotals[t] = 0;
+            for (size_t r = 0; r < 12; ++r)
+              priorTotals[standings[r].tag] += prePoints[r];
+            if (proposed.importPriorSummary(priorRaces, priorTotals)) {
+              const auto &summary = proposed.races().front();
+              const QString summaryLabel = summary.label.empty()
+                                               ? QString::number(summary.number)
+                                               : QString::fromStdString(summary.label);
+              audit.append(QJsonObject{
+                  {"race", summary.number},
+                  {"raceSpan", summary.raceSpan},
+                  {"label", summaryLabel},
+                  {"corrected", true},
+                  {"importedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
+              note = tr("途中開始（%1）の総合点を自動取り込みし、第%2レースを集計しました。")
+                         .arg(summaryLabel)
+                         .arg(priorRaces + 1);
+            }
           }
         }
       } else if (effBefore >= 1) {
@@ -2074,6 +2135,8 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   }
   session_ = std::move(proposed);
   audit_ = audit;
+  if (recoveredPending1R)
+    pendingFirstAudit_ = {};
   if (eventNote)
     *eventNote = note;
   clearCurrentCourse();

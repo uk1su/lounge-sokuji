@@ -89,7 +89,7 @@ int main()
   assert(late.races().size() == 1);
   assert(late.races()[0].raceSpan == 2);
   assert(late.races()[0].number == 2);
-  assert(late.races()[0].label == "1〜2R合計");
+  assert(late.races()[0].label == "1〜2");
   assert(late.effectiveRaceCount() == 2);
   for (int r = 3; r <= 12; ++r)
     assert(late.commit(valid, false));
@@ -111,7 +111,7 @@ int main()
   assert(fallbackChanged);
   assert(lateFallback.races().size() == 2);
   assert(lateFallback.races()[0].raceSpan == 2);
-  assert(lateFallback.races()[0].label == "1〜2R合計");
+  assert(lateFallback.races()[0].label == "1〜2");
   assert(lateFallback.races()[1].number == 3);
   assert(lateFallback.effectiveRaceCount() == 3);
   assert(lateFallback.totals() == after3RGameTotals);
@@ -162,6 +162,48 @@ int main()
   assert(swapSession.teamAdjustments().empty());
   assert(swapSession.races()[0].standings[0].tag == "D");
   assert(swapSession.races()[0].standings[11].tag == "A");
+
+  // 9) Exact 1R reconstruction from 2R pre-race scores (even when R1 had misnamed player AA★ as A)
+  quickscore::Session pending1R;
+  pending1R.configure({"k", "A", "B", "C"}, 3);
+  std::vector<quickscore::Standing> r1Partial{
+      {1, "k", 1.0},  {2, "A", 1.0},  {3, "C", 1.0},  {4, "k", 1.0},
+      {5, "C", 1.0},  {6, "k", 1.0},  {7, "A", 1.0},  {8, "A", 1.0},
+      {9, "A", 0.95}, {10, "B", 1.0}, {11, "B", 1.0}, {12, "C", 1.0}};
+  pending1R.deferFirstRace(r1Partial, "ウォーターパーク", 1);
+  assert(pending1R.hasPendingFirstRace());
+  std::vector<quickscore::Standing> r2Fixed{
+      {1, "B", 1.0},  {2, "k", 1.0},  {3, "B", 1.0},  {4, "B", 1.0},
+      {5, "k", 1.0},  {6, "k", 1.0},  {7, "A", 1.0},  {8, "C", 1.0},
+      {9, "C", 1.0},  {10, "C", 1.0}, {11, "A", 1.0}, {12, "A", 1.0}};
+  const std::array<int, 12> r2PrePoints{{3, 15, 2, 4, 7, 9, 12, 1, 8, 10, 5, 6}};
+  bool exact1R = false;
+  assert(pending1R.resolvePendingFirstRaceFromPreScores(r2Fixed, r2PrePoints, &exact1R));
+  assert(exact1R);
+  assert(!pending1R.hasPendingFirstRace());
+  assert(pending1R.commit(r2Fixed, false));
+  assert(pending1R.races().size() == 2);
+  assert(pending1R.races()[0].number == 1);
+  assert(pending1R.races()[0].label.empty());
+  assert(pending1R.races()[0].course == "ウォーターパーク");
+  assert(pending1R.races()[0].standings[8].tag == "B");
+  assert(pending1R.races()[0].points.at("k") == 31);
+  assert(pending1R.races()[0].points.at("A") == 23);
+  assert(pending1R.races()[0].points.at("B") == 9);
+  assert(pending1R.races()[0].points.at("C") == 19);
+  assert(pending1R.totals().at("k") == 58);
+  assert(pending1R.totals().at("B") == 43);
+  assert(pending1R.totals().at("A") == 32);
+  assert(pending1R.totals().at("C") == 31);
+
+  // 10) Summary labels never contain "合計"
+  quickscore::Session labelCheck;
+  labelCheck.configure({"A", "B", "C", "D"}, 3);
+  assert(labelCheck.importPriorSummary(1, {{"A", 31}, {"B", 24}, {"C", 16}, {"D", 11}}));
+  assert(labelCheck.races()[0].label.empty());
+  labelCheck.reset();
+  assert(labelCheck.importPriorSummary(3, {{"A", 90}, {"B", 60}, {"C", 50}, {"D", 46}}));
+  assert(labelCheck.races()[0].label == "1〜3");
 
   std::cout << "quickscore core tests passed\n";
 }

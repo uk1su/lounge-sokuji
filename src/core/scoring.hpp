@@ -32,6 +32,9 @@ struct RaceResult {
 };
 
 std::map<std::string, int> scoreRace(const std::vector<Standing> &standings);
+bool reconstructFirstRaceFromPreScores(const std::vector<Standing> &currentStandings,
+                                       const std::array<int, 12> &prePoints,
+                                       std::vector<Standing> &outRace1Standings);
 ValidationResult validateRace(const std::vector<Standing> &standings,
                               const std::vector<std::string> &teamTags,
                               int playersPerTeam,
@@ -52,6 +55,9 @@ public:
   void setPendingFirstRaceCourse(std::string course) { pendingFirstRaceCourse_ = std::move(course); }
   bool resolvePendingFirstRaceManually(std::vector<Standing> standings, bool corrected,
                                        ValidationResult *failure = nullptr);
+  bool resolvePendingFirstRaceFromPreScores(const std::vector<Standing> &currentStandings,
+                                            const std::array<int, 12> &prePoints,
+                                            bool *exactStandings = nullptr);
   bool reconcileWithCumulativeTotals(const std::map<std::string, int> &gameTotals,
                                      int gameRaceCount, bool *changed = nullptr);
   bool importPriorSummary(int priorRaces, const std::map<std::string, int> &priorTotals,
