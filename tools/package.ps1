@@ -48,7 +48,7 @@ try {
   New-Item -ItemType Directory -Path $package -Force | Out-Null
   & $CMake --install $build --prefix (Join-Path $package 'mk8dx-quickscore')
   if ($LASTEXITCODE -ne 0) { throw 'CMake install failed.' }
-  foreach ($name in @('README.md','INSTALL.txt','LICENSE','CHANGELOG.md','support.ps1','install.bat')) {
+  foreach ($name in @('README.md','INSTALL.txt','LICENSE','CHANGELOG.md','support.ps1','install.bat','update.bat')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $package
   }
   foreach ($name in @('docs','third-party')) {
