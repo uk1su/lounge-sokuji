@@ -279,6 +279,7 @@ bool Session::renameTags(const std::vector<std::string> &newTags)
   for (auto &s : pendingFirstRaceStandings_)
     mapTag(s.tag);
   teamAdjustments_ = mapScores(teamAdjustments_);
+  teamScoreOffsets_ = mapScores(teamScoreOffsets_);
   tags_ = newTags;
   return true;
 }
@@ -632,6 +633,11 @@ void Session::setTeamAdjustments(std::map<std::string, int> adjustments)
   teamAdjustments_ = std::move(adjustments);
 }
 
+void Session::setTeamScoreOffsets(std::map<std::string, int> offsets)
+{
+  teamScoreOffsets_ = std::move(offsets);
+}
+
 void Session::setInGameScoreOffset(int offset)
 {
   inGameScoreOffset_ = std::max(0, offset);
@@ -640,6 +646,113 @@ void Session::setInGameScoreOffset(int offset)
 void Session::addInGameScoreOffset(int delta)
 {
   inGameScoreOffset_ = std::max(0, inGameScoreOffset_ + delta);
+}
+
+void Session::recordScoreReset(int totalDrop, const std::map<std::string, int> &preTeamTotals)
+{
+  if (totalDrop <= 0)
+    return;
+  const auto committed = committedTotals();
+  int preSum = 0;
+  for (const auto &entry : preTeamTotals)
+    preSum += entry.second;
+
+  if (preTeamTotals.empty() || preSum == 0) {
+    inGameScoreOffset_ = 82 * static_cast<int>(effectiveRaceCount());
+    teamScoreOffsets_.clear();
+    for (const auto &t : tags_) {
+      const int v = committed.count(t) ? committed.at(t) : 0;
+      if (v != 0)
+        teamScoreOffsets_[t] = v;
+    }
+    return;
+  }
+
+  if (!hasValidTeamScoreOffsets()) {
+    inGameScoreOffset_ += totalDrop;
+    teamScoreOffsets_.clear();
+    return;
+  }
+
+  std::map<std::string, int> nextOffsets = teamScoreOffsets_;
+  int deltaSum = 0;
+  bool valid = true;
+  for (const auto &t : tags_) {
+    const int expected =
+        (committed.count(t) ? committed.at(t) : 0) - (nextOffsets.count(t) ? nextOffsets.at(t) : 0);
+    const int actual = preTeamTotals.count(t) ? preTeamTotals.at(t) : 0;
+    const int drop = expected - actual;
+    if (drop < 0) {
+      valid = false;
+      break;
+    }
+    if (drop > 0)
+      nextOffsets[t] += drop;
+    deltaSum += drop;
+  }
+  if (valid && deltaSum == totalDrop) {
+    teamScoreOffsets_ = std::move(nextOffsets);
+    inGameScoreOffset_ += totalDrop;
+  } else {
+    inGameScoreOffset_ += totalDrop;
+    teamScoreOffsets_.clear();
+  }
+}
+
+bool Session::hasValidTeamScoreOffsets() const
+{
+  if (inGameScoreOffset_ == 0)
+    return true;
+  if (teamScoreOffsets_.empty())
+    return false;
+  int sum = 0;
+  for (const auto &entry : teamScoreOffsets_) {
+    if (entry.second < 0)
+      return false;
+    sum += entry.second;
+  }
+  return sum == inGameScoreOffset_;
+}
+
+std::map<std::string, int> Session::expectedPreTeamTotals() const
+{
+  auto result = committedTotals();
+  for (const auto &t : tags_) {
+    const int off = teamScoreOffsets_.count(t) ? teamScoreOffsets_.at(t) : 0;
+    result[t] = std::max(0, result[t] - off);
+  }
+  return result;
+}
+
+bool Session::insertSkippedRaces(int skippedCount, const std::map<std::string, int> &skippedTotals)
+{
+  if (skippedCount < 1 || tags_.empty())
+    return false;
+  int sum = 0;
+  std::map<std::string, int> cleanTotals;
+  for (const auto &t : tags_) {
+    const auto it = skippedTotals.find(t);
+    if (it == skippedTotals.end() || it->second < 0)
+      return false;
+    cleanTotals[t] = it->second;
+    sum += it->second;
+  }
+  if (sum != 82 * skippedCount)
+    return false;
+
+  const int startNo = static_cast<int>(effectiveRaceCount()) + 1;
+  const int endNo = startNo + skippedCount - 1;
+  RaceResult skipped;
+  skipped.raceSpan = skippedCount;
+  skipped.number = endNo;
+  skipped.corrected = true;
+  skipped.points = std::move(cleanTotals);
+  if (skippedCount > 1)
+    skipped.label = std::to_string(startNo) + "〜" + std::to_string(endNo);
+  races_.push_back(std::move(skipped));
+  teamAdjustments_.clear();
+  renumberRaces();
+  return true;
 }
 
 size_t Session::effectiveRaceCount() const
@@ -682,6 +795,7 @@ void Session::reset()
 {
   races_.clear();
   teamAdjustments_.clear();
+  teamScoreOffsets_.clear();
   inGameScoreOffset_ = 0;
   pendingFirstRace_ = false;
   pendingFirstRaceSelfRank_ = 0;
@@ -729,6 +843,13 @@ std::string Session::toJson() const
   for (const auto &entry : teamAdjustments_) {
     if (!firstAdj) out << ',';
     firstAdj = false;
+    out << '"' << escapeJson(entry.first) << "\": " << entry.second;
+  }
+  out << "},\n  \"teamScoreOffsets\": {";
+  bool firstOff = true;
+  for (const auto &entry : teamScoreOffsets_) {
+    if (!firstOff) out << ',';
+    firstOff = false;
     out << '"' << escapeJson(entry.first) << "\": " << entry.second;
   }
   out << "},\n  \"races\": [";

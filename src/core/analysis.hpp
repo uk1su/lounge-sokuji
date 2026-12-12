@@ -81,6 +81,11 @@ void applyPlayerOverrides(Analysis &analysis, const std::vector<TagSample> &over
                           const std::vector<std::string> &activeTags);
 bool resolveSingleDeficitRow(Analysis &analysis, const std::vector<std::string> &tags,
                              int playersPerTeam);
+bool enforceSelfHighlightRow(Analysis &analysis, int selfRank,
+                             const std::vector<std::string> &tags);
+bool resolveRowsFromPreScores(Analysis &analysis, const std::array<int, 12> &prePoints,
+                              const std::vector<std::string> &tags, int playersPerTeam,
+                              const std::map<std::string, int> &expectedPreTeamTotals);
 void enforceTwelfthFinishNotice(Analysis &analysis, const std::vector<std::string> &tags);
 int detectSelfRank(const QImage &frame1920);
 QString formatScoreLine(const std::vector<std::string> &tags,

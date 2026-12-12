@@ -205,5 +205,38 @@ int main()
   assert(labelCheck.importPriorSummary(3, {{"A", 90}, {"B", 60}, {"C", 50}, {"D", 46}}));
   assert(labelCheck.races()[0].label == "1〜3");
 
+  // 11) Single-player DC -> CPU -> reconnect -> skipped race recovery lifecycle
+  quickscore::Session dcSession;
+  dcSession.configure({"A", "B", "C", "D"}, 3);
+  assert(dcSession.commit(valid, false)); // R1: A=31, B=24, C=16, D=11 (total 82)
+  assert(dcSession.commit(valid, false)); // R2: A=62, B=48, C=32, D=22 (total 164)
+  // On R3 pre-scores, 1 player on B DC'd before R3 and was replaced by CPU starting at 0 (lost 15 pts on B)
+  const std::map<std::string, int> r3PreTotals{{"A", 62}, {"B", 33}, {"C", 32}, {"D", 22}};
+  dcSession.recordScoreReset(164 - 149, r3PreTotals);
+  assert(dcSession.inGameScoreOffset() == 15);
+  assert(dcSession.hasValidTeamScoreOffsets());
+  assert(dcSession.teamScoreOffsets().at("B") == 15);
+  assert(dcSession.expectedPreTeamTotals() == r3PreTotals);
+  assert(dcSession.commit(valid, false)); // R3: A=93, B=72, C=48, D=33 (in-game expected: A=93, B=57, C=48, D=33)
+
+  // R4 was skipped; on R5 pre-scores, in-game totals reflect R4 played (A=124, B=81, C=64, D=44 -> sum=313)
+  const std::map<std::string, int> r5PreInGame{{"A", 124}, {"B", 81}, {"C", 64}, {"D", 44}};
+  const auto committed3 = dcSession.committedTotals();
+  std::map<std::string, int> r4SkippedTotals;
+  for (const auto &t : dcSession.tags()) {
+    const int off = dcSession.teamScoreOffsets().count(t) ? dcSession.teamScoreOffsets().at(t) : 0;
+    r4SkippedTotals[t] = (r5PreInGame.at(t) + off) - committed3.at(t);
+  }
+  assert(dcSession.insertSkippedRaces(1, r4SkippedTotals));
+  assert(dcSession.races().back().number == 4);
+  assert(dcSession.races().back().label.empty());
+  assert(dcSession.commit(valid, false)); // R5
+  assert(dcSession.races().back().number == 5);
+
+  // 2 skipped races (R6..R7) -> label "6〜7"
+  assert(dcSession.insertSkippedRaces(2, {{"A", 62}, {"B", 48}, {"C", 32}, {"D", 22}}));
+  assert(dcSession.races().back().number == 7);
+  assert(dcSession.races().back().label == "6〜7");
+
   std::cout << "quickscore core tests passed\n";
 }

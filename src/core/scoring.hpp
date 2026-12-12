@@ -64,8 +64,13 @@ public:
                           std::string label = {});
   bool restoreRaceAndAdjustments(RaceResult race, bool prepend);
   void setTeamAdjustments(std::map<std::string, int> adjustments);
+  void setTeamScoreOffsets(std::map<std::string, int> offsets);
   void setInGameScoreOffset(int offset);
   void addInGameScoreOffset(int delta);
+  void recordScoreReset(int totalDrop, const std::map<std::string, int> &preTeamTotals);
+  bool hasValidTeamScoreOffsets() const;
+  std::map<std::string, int> expectedPreTeamTotals() const;
+  bool insertSkippedRaces(int skippedCount, const std::map<std::string, int> &skippedTotals);
   bool undo();
   void reset();
 
@@ -80,6 +85,7 @@ public:
     return pendingFirstRaceStandings_;
   }
   int inGameScoreOffset() const { return inGameScoreOffset_; }
+  const std::map<std::string, int> &teamScoreOffsets() const { return teamScoreOffsets_; }
   size_t effectiveRaceCount() const;
   std::map<std::string, int> committedTotals() const;
   const std::map<std::string, int> &teamAdjustments() const { return teamAdjustments_; }
@@ -93,6 +99,7 @@ private:
   int playersPerTeam_{3};
   std::vector<RaceResult> races_;
   std::map<std::string, int> teamAdjustments_;
+  std::map<std::string, int> teamScoreOffsets_;
   int inGameScoreOffset_{0};
   bool pendingFirstRace_{false};
   int pendingFirstRaceSelfRank_{0};

@@ -1117,4 +1117,205 @@ int detectSelfRank(const QImage &frame1920) {
   }
   return 0;
 }
+
+bool enforceSelfHighlightRow(Analysis &analysis, int selfRank,
+                             const std::vector<std::string> &tags) {
+  if (selfRank < 1 || selfRank > 12 || tags.empty() || analysis.standings.size() != 12)
+    return false;
+  const std::string &myTag = tags[0];
+  const size_t idx = static_cast<size_t>(selfRank - 1);
+  if (analysis.standings[idx].tag == myTag && analysis.standings[idx].confidence >= 0.99)
+    return false;
+  analysis.standings[idx] = {selfRank, myTag, 1.0};
+  if (analysis.evidence.size() != 12)
+    analysis.evidence.resize(12);
+  analysis.evidence[idx].closestTag = myTag;
+  analysis.evidence[idx].closestScore = 1.0;
+  analysis.evidence[idx].similarity = 1.0;
+  analysis.evidence[idx].method = QStringLiteral("自プレイヤー行(黄色)自動確定");
+  return true;
+}
+
+bool resolveRowsFromPreScores(Analysis &analysis, const std::array<int, 12> &prePoints,
+                              const std::vector<std::string> &tags, int playersPerTeam,
+                              const std::map<std::string, int> &expectedPreTeamTotals) {
+  if (analysis.standings.size() != 12 || tags.empty() || playersPerTeam <= 0 ||
+      int(tags.size()) * playersPerTeam != 12 || expectedPreTeamTotals.size() != tags.size()) {
+    return false;
+  }
+  const std::set<std::string> allowed(tags.begin(), tags.end());
+  int expectedTotal = 0;
+  int actualTotal = 0;
+  for (const auto &t : tags) {
+    const auto it = expectedPreTeamTotals.find(t);
+    if (it == expectedPreTeamTotals.end() || it->second < 0)
+      return false;
+    expectedTotal += it->second;
+  }
+  for (int p : prePoints) {
+    if (p < 0)
+      return false;
+    actualTotal += p;
+  }
+
+  std::map<std::string, int> counts;
+  std::map<std::string, int> currentPts;
+  for (const auto &t : tags) {
+    counts[t] = 0;
+    currentPts[t] = 0;
+  }
+  std::vector<size_t> unresolved;
+  for (size_t r = 0; r < 12; ++r) {
+    const auto &s = analysis.standings[r];
+    if (!s.tag.empty() && allowed.count(s.tag) && s.confidence >= 0.70) {
+      ++counts[s.tag];
+      currentPts[s.tag] += prePoints[r];
+    } else {
+      unresolved.push_back(r);
+    }
+  }
+
+  auto applyMethod = [&](size_t row, const std::string &tag, const QString &method) {
+    if (analysis.evidence.size() != 12)
+      analysis.evidence.resize(12);
+    analysis.standings[row] = {int(row + 1), tag, 0.98};
+    analysis.evidence[row].closestTag = tag;
+    analysis.evidence[row].closestScore = 0.98;
+    analysis.evidence[row].similarity = 0.98;
+    analysis.evidence[row].method = method;
+  };
+
+  if (actualTotal == expectedTotal) {
+    // Case A1: Unknown rows (no team overflows) -> unique DFS matching pre-score totals.
+    bool anyOverflow = false;
+    for (const auto &t : tags) {
+      if (counts[t] > playersPerTeam || currentPts[t] > expectedPreTeamTotals.at(t)) {
+        anyOverflow = true;
+        break;
+      }
+    }
+    if (!anyOverflow && !unresolved.empty()) {
+      std::map<std::string, int> needCount;
+      std::map<std::string, int> needPts;
+      for (const auto &t : tags) {
+        needCount[t] = playersPerTeam - counts[t];
+        needPts[t] = expectedPreTeamTotals.at(t) - currentPts[t];
+      }
+      int solutionCount = 0;
+      std::vector<std::string> uniqueTags(unresolved.size());
+      std::vector<std::string> workTags(unresolved.size());
+      auto dfs = [&](auto &self, size_t idx) -> void {
+        if (solutionCount > 1)
+          return;
+        if (idx == unresolved.size()) {
+          for (const auto &t : tags) {
+            if (needCount[t] != 0 || needPts[t] != 0)
+              return;
+          }
+          ++solutionCount;
+          if (solutionCount == 1)
+            uniqueTags = workTags;
+          return;
+        }
+        const int p = prePoints[unresolved[idx]];
+        for (const auto &t : tags) {
+          if (needCount[t] <= 0 || needPts[t] < p)
+            continue;
+          --needCount[t];
+          needPts[t] -= p;
+          workTags[idx] = t;
+          self(self, idx + 1);
+          needPts[t] += p;
+          ++needCount[t];
+        }
+      };
+      dfs(dfs, 0);
+      if (solutionCount == 1) {
+        for (size_t i = 0; i < unresolved.size(); ++i)
+          applyMethod(unresolved[i], uniqueTags[i], QStringLiteral("レース前得点から一意確定"));
+        analysis.error.clear();
+        return true;
+      }
+      return false;
+    }
+
+    // Case A2: 1 overflow team & 1 deficit team (e.g. CPU name collides with another team's tag).
+    if (unresolved.empty()) {
+      std::string overflowTag, deficitTag;
+      for (const auto &t : tags) {
+        if (counts[t] == playersPerTeam)
+          continue;
+        if (counts[t] == playersPerTeam + 1 && overflowTag.empty())
+          overflowTag = t;
+        else if (counts[t] == playersPerTeam - 1 && deficitTag.empty())
+          deficitTag = t;
+        else
+          return false;
+      }
+      if (!overflowTag.empty() && !deficitTag.empty()) {
+        for (const auto &t : tags) {
+          if (t != overflowTag && t != deficitTag && currentPts[t] != expectedPreTeamTotals.at(t))
+            return false;
+        }
+        int matchCount = 0;
+        size_t matchRow = 0;
+        for (size_t r = 0; r < 12; ++r) {
+          if (analysis.standings[r].tag != overflowTag)
+            continue;
+          const int p = prePoints[r];
+          if (currentPts[overflowTag] - p == expectedPreTeamTotals.at(overflowTag) &&
+              currentPts[deficitTag] + p == expectedPreTeamTotals.at(deficitTag)) {
+            ++matchCount;
+            matchRow = r;
+          }
+        }
+        if (matchCount == 1) {
+          applyMethod(matchRow, deficitTag, QStringLiteral("CPU・レース前得点照合で一意確定"));
+          analysis.error.clear();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Case B: actualTotal < expectedTotal (single-player DC / rejoin reset on this race).
+  if (actualTotal < expectedTotal && unresolved.empty()) {
+    std::string overflowTag, deficitTag;
+    for (const auto &t : tags) {
+      if (counts[t] == playersPerTeam)
+        continue;
+      if (counts[t] == playersPerTeam + 1 && overflowTag.empty())
+        overflowTag = t;
+      else if (counts[t] == playersPerTeam - 1 && deficitTag.empty())
+        deficitTag = t;
+      else
+        return false;
+    }
+    if (!overflowTag.empty() && !deficitTag.empty()) {
+      for (const auto &t : tags) {
+        if (t != overflowTag && t != deficitTag && currentPts[t] != expectedPreTeamTotals.at(t))
+          return false;
+      }
+      int matchCount = 0;
+      size_t matchRow = 0;
+      for (size_t r = 0; r < 12; ++r) {
+        if (analysis.standings[r].tag != overflowTag)
+          continue;
+        const int p = prePoints[r];
+        if (currentPts[overflowTag] - p == expectedPreTeamTotals.at(overflowTag) &&
+            currentPts[deficitTag] + p <= expectedPreTeamTotals.at(deficitTag)) {
+          ++matchCount;
+          matchRow = r;
+        }
+      }
+      if (matchCount == 1) {
+        applyMethod(matchRow, deficitTag, QStringLiteral("CPU・回線落ち得点照合で一意確定"));
+        analysis.error.clear();
+        return true;
+      }
+    }
+  }
+  return false;
+}
 } // namespace quickscore

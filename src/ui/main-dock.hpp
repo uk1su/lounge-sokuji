@@ -122,6 +122,7 @@ private:
   void loadSettings();
   void resetSession();
   void setStatus(const QString &text, const QString &color = QStringLiteral("#80cbc4"));
+  void applyDeterministicResolution(Analysis &result) const;
   void requestRecognition(const Analysis &captured);
   void requestStandingsVerification(const Analysis &captured);
   void requestRetryRecognition();

@@ -1323,8 +1323,7 @@ void MainDock::requestRetryRecognition() {
         result.standings[size_t(row)].confidence = 1;
       }
     }
-    enforceTwelfthFinishNotice(result, session_.tags());
-    resolveSingleDeficitRow(result, session_.tags(), session_.playersPerTeam());
+    applyDeterministicResolution(result);
     api_->cancel();
     confirm_->setEnabled(true);
     preview_->setEnabled(true);
@@ -1336,6 +1335,27 @@ void MainDock::requestRetryRecognition() {
                   : result.error + tr(" 右側のバッジからチームを選択できます。"),
               "#ffb74d");
   });
+}
+
+void MainDock::applyDeterministicResolution(Analysis &result) const {
+  if (result.selfRank <= 0 && !result.image.isNull())
+    result.selfRank = detectSelfRank(result.image);
+  if (result.selfRank > 0)
+    enforceSelfHighlightRow(result, result.selfRank, session_.tags());
+  enforceTwelfthFinishNotice(result, session_.tags());
+  resolveSingleDeficitRow(result, session_.tags(), session_.playersPerTeam());
+  if (!session_.validate(result.standings).ok && session_.effectiveRaceCount() >= 1 &&
+      !session_.hasPendingFirstRace() && session_.hasValidTeamScoreOffsets() &&
+      !result.image.isNull()) {
+    const StandingsScoreRead preScores = readCumulativeScores(result.image);
+    if (preScores.validRows == 12) {
+      std::array<int, 12> prePoints{};
+      for (size_t r = 0; r < 12; ++r)
+        prePoints[r] = preScores.rows[r].points;
+      resolveRowsFromPreScores(result, prePoints, session_.tags(), session_.playersPerTeam(),
+                               session_.expectedPreTeamTotals());
+    }
+  }
 }
 
 void MainDock::requestRecognition(const Analysis &captured) {
@@ -1398,8 +1418,7 @@ void MainDock::requestRecognition(const Analysis &captured) {
     if (!running_ || generation != generation_)
       return;
     applyPlayerOverrides(result, playerOverrides_, session_.tags());
-    enforceTwelfthFinishNotice(result, session_.tags());
-    resolveSingleDeficitRow(result, session_.tags(), session_.playersPerTeam());
+    applyDeterministicResolution(result);
     resultCapture_.insert("apiModel", api_->lastModel);
     resultCapture_.insert("apiUsage", api_->lastUsage);
     latest_ = std::move(result);
@@ -1487,7 +1506,7 @@ void MainDock::requestStandingsVerification(const Analysis &captured) {
       return;
     result.cumulativeScores = captured.cumulativeScores;
     applyPlayerOverrides(result, playerOverrides_, session_.tags());
-    resolveSingleDeficitRow(result, session_.tags(), session_.playersPerTeam());
+    applyDeterministicResolution(result);
     const auto validation = session_.validate(result.standings);
     if (!result.error.isEmpty() || !validation.ok) {
       review(result, EditMode::CumulativeReconcile, impliedRaces);
@@ -2017,12 +2036,19 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   QString note;
 
   bool recoveredPending1R = false;
+  std::vector<int> recoveredRaceNos;
   if (!raw.image.isNull() && standings.size() == 12) {
     const StandingsScoreRead preScores = readCumulativeScores(raw.image);
     if (preScores.validRows == 12) {
       std::array<int, 12> prePoints{};
-      for (size_t r = 0; r < 12; ++r)
+      std::map<std::string, int> preTeamTotals;
+      for (const auto &t : proposed.tags())
+        preTeamTotals[t] = 0;
+      for (size_t r = 0; r < 12; ++r) {
         prePoints[r] = preScores.rows[r].points;
+        if (preTeamTotals.count(standings[r].tag))
+          preTeamTotals[standings[r].tag] += prePoints[r];
+      }
 
       const int effBefore = int(proposed.effectiveRaceCount());
       if (proposed.hasPendingFirstRace() && proposed.races().empty()) {
@@ -2042,12 +2068,7 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
         }
       } else if (proposed.hasPendingFirstRace() && !proposed.races().empty()) {
         if (preScores.totalPoints == 82 * effBefore) {
-          std::map<std::string, int> preTotals;
-          for (const auto &t : proposed.tags())
-            preTotals[t] = 0;
-          for (size_t r = 0; r < 12; ++r)
-            preTotals[standings[r].tag] += prePoints[r];
-          if (proposed.reconcileWithCumulativeTotals(preTotals, effBefore)) {
+          if (proposed.reconcileWithCumulativeTotals(preTeamTotals, effBefore)) {
             recoveredPending1R = true;
             QJsonObject entry = pendingFirstAudit_;
             if (entry.isEmpty())
@@ -2076,12 +2097,7 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
                 {"importedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
             note = tr("レース前得点から1レース目を自動補完し、第2レースを集計しました。");
           } else {
-            std::map<std::string, int> priorTotals;
-            for (const auto &t : proposed.tags())
-              priorTotals[t] = 0;
-            for (size_t r = 0; r < 12; ++r)
-              priorTotals[standings[r].tag] += prePoints[r];
-            if (proposed.importPriorSummary(priorRaces, priorTotals)) {
+            if (proposed.importPriorSummary(priorRaces, preTeamTotals)) {
               const auto &summary = proposed.races().front();
               const QString summaryLabel = summary.label.empty()
                                                ? QString::number(summary.number)
@@ -2101,11 +2117,58 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
       } else if (effBefore >= 1) {
         const int expectedPreSum = 82 * effBefore - proposed.inGameScoreOffset();
         if (preScores.totalPoints == 0) {
-          proposed.setInGameScoreOffset(82 * effBefore);
+          proposed.recordScoreReset(expectedPreSum, {});
           note = tr("部屋落ち（全員0点リセット）を検出し、累計点を維持したまま集計しました。");
         } else if (preScores.totalPoints < expectedPreSum) {
-          proposed.addInGameScoreOffset(expectedPreSum - preScores.totalPoints);
+          proposed.recordScoreReset(expectedPreSum - preScores.totalPoints, preTeamTotals);
           note = tr("回線落ち・復帰による0点リセットを検出し、累計点を維持して集計しました。");
+        } else if (preScores.totalPoints > expectedPreSum &&
+                   ((preScores.totalPoints - expectedPreSum) % 82) == 0 &&
+                   proposed.hasValidTeamScoreOffsets()) {
+          const int skippedCount = (preScores.totalPoints - expectedPreSum) / 82;
+          const auto committed = proposed.committedTotals();
+          const auto &offsets = proposed.teamScoreOffsets();
+          std::map<std::string, int> skippedTotals;
+          bool okSkipped = true;
+          int skippedSum = 0;
+          for (const auto &t : proposed.tags()) {
+            const int off = offsets.count(t) ? offsets.at(t) : 0;
+            const int c = committed.count(t) ? committed.at(t) : 0;
+            const int diff = (preTeamTotals[t] + off) - c;
+            if (diff < 0) {
+              okSkipped = false;
+              break;
+            }
+            skippedTotals[t] = diff;
+            skippedSum += diff;
+          }
+          if (okSkipped && skippedSum == 82 * skippedCount &&
+              proposed.insertSkippedRaces(skippedCount, skippedTotals)) {
+            const auto &sk = proposed.races().back();
+            const int startNo = sk.number - std::max(1, sk.raceSpan) + 1;
+            for (int rn = startNo; rn <= sk.number; ++rn)
+              recoveredRaceNos.push_back(rn);
+            const QString skLabel = sk.label.empty() ? QString::number(sk.number)
+                                                     : QString::fromStdString(sk.label);
+            audit.append(QJsonObject{
+                {"race", sk.number},
+                {"raceSpan", sk.raceSpan},
+                {"label", skLabel},
+                {"corrected", true},
+                {"importedFrom", QStringLiteral("preScoresSkipped")},
+                {"importedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
+            note = tr("スキップ・未取得のレース（%1）をレース前得点から自動補完し、第%2レースを集計しました。")
+                       .arg(skLabel)
+                       .arg(int(proposed.effectiveRaceCount()) + 1);
+          }
+        } else if (preScores.totalPoints == expectedPreSum && proposed.inGameScoreOffset() == 0 &&
+                   preTeamTotals != proposed.committedTotals()) {
+          bool reconciled = false;
+          if (proposed.reconcileWithCumulativeTotals(preTeamTotals, effBefore, &reconciled) &&
+              reconciled) {
+            note = tr("前レースまでの累計ズレをレース前得点から自動補正し、第%1レースを集計しました。")
+                       .arg(effBefore + 1);
+          }
         }
       }
     }
@@ -2137,6 +2200,12 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   audit_ = audit;
   if (recoveredPending1R)
     pendingFirstAudit_ = {};
+  for (int rn : recoveredRaceNos) {
+    heldRaces_.erase(
+        std::remove_if(heldRaces_.begin(), heldRaces_.end(),
+                       [rn](const std::pair<int, QString> &h) { return h.first == rn; }),
+        heldRaces_.end());
+  }
   if (eventNote)
     *eventNote = note;
   clearCurrentCourse();

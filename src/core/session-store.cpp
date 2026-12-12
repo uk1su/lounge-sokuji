@@ -121,6 +121,16 @@ bool loadSession(const QString &path, Session &session, QJsonArray &audit, QStri
     }
     restored.setTeamAdjustments(std::move(adj));
   }
+  const auto offObj = root.value("teamScoreOffsets").toObject();
+  if (!offObj.isEmpty()) {
+    std::map<std::string, int> offsets;
+    for (const auto &t : tags) {
+      const int v = offObj.value(QString::fromStdString(t)).toInt(0);
+      if (v > 0)
+        offsets[t] = v;
+    }
+    restored.setTeamScoreOffsets(std::move(offsets));
+  }
   session = std::move(restored);
   audit = root.value("recognitionAudit").toArray();
   return true;

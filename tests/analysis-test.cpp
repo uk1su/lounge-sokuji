@@ -645,6 +645,89 @@ void tests() {
                 loaded.races()[0].label == "1〜2" && loaded.races()[1].number == 3,
             "summary race metadata and race numbering preserved");
     require(loaded.totals() == s.totals(), "totals preserved across session store");
+
+    quickscore::Session sOffsets;
+    sOffsets.configure({"A", "B", "C", "D"}, 3);
+    require(sOffsets.commit({{1, "A", 1}, {2, "B", 1}, {3, "C", 1}, {4, "D", 1},
+                             {5, "A", 1}, {6, "B", 1}, {7, "C", 1}, {8, "D", 1},
+                             {9, "A", 1}, {10, "B", 1}, {11, "C", 1}, {12, "D", 1}},
+                            false, nullptr, "ウォーターパーク"),
+            "commit race 1 for teamScoreOffsets test");
+    sOffsets.recordScoreReset(15, {{"A", 27}, {"B", 7}, {"C", 18}, {"D", 15}});
+    require(quickscore::storeSession(path, sOffsets, {}, err), "storeSession with teamScoreOffsets");
+    quickscore::Session loadedOffsets;
+    require(quickscore::loadSession(path, loadedOffsets, audit, err),
+            "loadSession with teamScoreOffsets");
+    require(loadedOffsets.hasValidTeamScoreOffsets() &&
+                loadedOffsets.teamScoreOffsets().at("B") == 15,
+            "teamScoreOffsets preserved across reload");
+  }
+
+  {
+    // 1) enforceSelfHighlightRow locks yellow row to own team tags[0]
+    quickscore::Analysis selfTest;
+    selfTest.standings = {{1, "B", 0.99}, {2, "", 0.0},   {3, "C", 0.98}, {4, "D", 0.97},
+                          {5, "A", 0.96}, {6, "B", 0.95}, {7, "C", 0.95}, {8, "D", 0.95},
+                          {9, "A", 0.95}, {10, "B", 0.95}, {11, "C", 0.95}, {12, "D", 0.95}};
+    selfTest.evidence.resize(12);
+    require(quickscore::enforceSelfHighlightRow(selfTest, 2, {"A", "B", "C", "D"}),
+            "enforceSelfHighlightRow assigns yellow row to own team");
+    require(selfTest.standings[1].tag == "A" && selfTest.standings[1].confidence == 1.0,
+            "yellow row locked to tags[0]");
+
+    // 2) resolveRowsFromPreScores resolves 2 unknown rows across 2 teams when unique
+    quickscore::Analysis multiUnk;
+    multiUnk.standings = {{1, "A", 0.99}, {2, "", 0.0},   {3, "C", 0.98}, {4, "D", 0.97},
+                          {5, "A", 0.96}, {6, "", 0.0},   {7, "C", 0.95}, {8, "D", 0.95},
+                          {9, "A", 0.95}, {10, "B", 0.95}, {11, "C", 0.95}, {12, "D", 0.95}};
+    multiUnk.evidence.resize(12);
+    const std::array<int, 12> uniquePre{{15, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}};
+    // A has rows 0,4,8 (15+8+4=27) + needs 1 more? Wait: A already has 3, B has 1 (row 9 = 3) and needs 2 (rows 1,5 -> 12+7=19 -> total 22).
+    // Test 2 unknowns across B (needs 1) and C (needs 1):
+    multiUnk.standings[10].tag.clear(); // row 10 (2 pts) -> C, row 5 (7 pts) -> B
+    multiUnk.standings[1].tag = "B";
+    // B has rows 1,9 (12+3=15) + row 5 (7) = 22. C has rows 2,6 (10+6=16) + row 10 (2) = 18.
+    const std::map<std::string, int> expUnique{{"A", 27}, {"B", 22}, {"C", 18}, {"D", 15}};
+    require(quickscore::resolveRowsFromPreScores(multiUnk, uniquePre, {"A", "B", "C", "D"}, 3,
+                                                 expUnique),
+            "resolveRowsFromPreScores uniquely solves 2 unknown rows across B and C");
+    require(multiUnk.standings[5].tag == "B" && multiUnk.standings[10].tag == "C",
+            "assigned unique teams from preScores");
+
+    // Ambiguous preScores (both unknown rows have equal pre-score 5) must NOT guess
+    quickscore::Analysis ambig = multiUnk;
+    ambig.standings[5].tag.clear();
+    ambig.standings[10].tag.clear();
+    const std::array<int, 12> ambigPre{{15, 12, 10, 9, 8, 5, 6, 5, 4, 3, 5, 0}};
+    const std::map<std::string, int> expAmbig{{"A", 27}, {"B", 20}, {"C", 21}, {"D", 14}};
+    require(!quickscore::resolveRowsFromPreScores(ambig, ambigPre, {"A", "B", "C", "D"}, 3,
+                                                  expAmbig),
+            "resolveRowsFromPreScores rejects ambiguous equal-score unknowns");
+
+    // 3) CPU ("マリオ") colliding with team "マ" on DC race (CPU starts at 0) AND next race (CPU at 10)
+    quickscore::Analysis cpuDc;
+    cpuDc.standings = {{1, "k", 0.99}, {2, "マ", 0.98}, {3, "C", 0.98}, {4, "k", 0.97},
+                       {5, "マ", 0.96}, {6, "B", 0.95},  {7, "C", 0.95}, {8, "B", 0.95},
+                       {9, "k", 0.95}, {10, "マ", 0.95}, {11, "C", 0.95}, {12, "マ", 0.95}};
+    cpuDc.evidence.resize(12);
+    // Expected before R2: k=31, マ=23, B=19, C=9. Player on B DC'd (had 12 pts) -> CPU "マリオ" at row 11 has 0 pts!
+    const std::array<int, 12> dcPre{{15, 12, 5, 9, 8, 4, 3, 3, 7, 3, 1, 0}};
+    const std::map<std::string, int> expBeforeDc{{"k", 31}, {"マ", 23}, {"B", 19}, {"C", 9}};
+    require(quickscore::resolveRowsFromPreScores(cpuDc, dcPre, {"k", "マ", "B", "C"}, 3,
+                                                 expBeforeDc),
+            "resolveRowsFromPreScores resolves CPU colliding with team マ on DC race (0 pts)");
+    require(cpuDc.standings[11].tag == "B", "CPU row reassigned from マ to deficit team B");
+
+    // Next race (R3): CPU "マリオ" now has 1 pt (still colliding with マ). Expected: k=40, マ=33, B=18, C=20.
+    quickscore::Analysis cpuNext = cpuDc;
+    cpuNext.standings[11].tag = "マ";
+    const std::array<int, 12> nextPre{{20, 15, 10, 12, 10, 9, 6, 8, 8, 8, 4, 1}};
+    // k: 20+12+8=40, マ: 15+10+8=33 (row 11 has 1 -> if kept in マ it would be 34!), B: 9+8=17 (+1=18), C: 10+6+4=20
+    const std::map<std::string, int> expNext{{"k", 40}, {"マ", 33}, {"B", 18}, {"C", 20}};
+    require(quickscore::resolveRowsFromPreScores(cpuNext, nextPre, {"k", "マ", "B", "C"}, 3,
+                                                 expNext),
+            "resolveRowsFromPreScores resolves CPU colliding with team マ on subsequent race");
+    require(cpuNext.standings[11].tag == "B", "CPU row reassigned on subsequent race");
   }
 
   std::cout << "PASS gate, strict OCR matching, persistence, image shift/polarity, ambiguity, 1-char box, closest candidate, capacity reassignment, score line formatting, synthetic template matching, finish notice detection, player name edge override, course recognition, overlay state and image\n";
