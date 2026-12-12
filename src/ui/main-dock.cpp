@@ -960,7 +960,7 @@ bool MainDock::checkAutoFinish(bool syncOverlay) {
     return false;
   loungeOverlayActive_ = true;
   if (!loungeOverlayUntilUtc_.isValid())
-    loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(60);
+    loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(300);
   stopAggregation(true, syncOverlay);
   setStatus(tr("12レース終了したため自動停止しました。"));
   return true;
@@ -2210,7 +2210,7 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   updatePreview(raw.image, standings);
   if (running_ && session_.effectiveRaceCount() >= 12) {
     loungeOverlayActive_ = true;
-    loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(60);
+    loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(300);
   }
   if (postDiscord_->isChecked())
     syncDiscord();
