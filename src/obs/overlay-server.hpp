@@ -36,12 +36,14 @@ private:
                      const char *reason,
                      const char *contentType,
                      const QByteArray &body,
-                     bool headOnly);
+                     bool headOnly,
+                     const QByteArray &etag = {});
 
   QTcpServer *server_{};
   QByteArray htmlBytes_;
   QByteArray stateJsonBytes_{"{}"};
   QByteArray stateJsBytes_{"window.__QUICKSCORE_OVERLAY__ = {};\n"};
+  quint64 stateRevision_{1};
 };
 
 } // namespace quickscore

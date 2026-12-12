@@ -152,14 +152,23 @@ void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObje
     return;
   }
   const auto serial = ++serial_;
+  const QByteArray jsonBody = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+  sendLoungeAttempt(url, std::move(ingestKey), jsonBody, serial, 0, std::move(completion));
+}
+
+void DiscordSender::sendLoungeAttempt(QUrl url, QString ingestKey, QByteArray jsonBody,
+                                      uint64_t serial, int attempt, Completion completion) {
+  if (serial != serial_)
+    return;
   QNetworkRequest request(url);
   request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+  request.setRawHeader("Accept-Encoding", "gzip");
   request.setRawHeader("X-ITF-Sokuji-Key", ingestKey.toUtf8());
   request.setRawHeader("User-Agent", QByteArray("LoungeSokuji/") + QUICKSCORE_VERSION + " (OBS plugin)");
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                        QNetworkRequest::ManualRedirectPolicy);
-  request.setTransferTimeout(15000);
-  auto *reply = manager_.post(request, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+  request.setTransferTimeout(10000);
+  auto *reply = manager_.post(request, jsonBody);
   reply_ = reply;
   constexpr qint64 limit = 128 * 1024;
   auto body = std::make_shared<QByteArray>();
@@ -169,13 +178,14 @@ void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObje
     if (body->size() > limit)
       reply->abort();
   });
-  QTimer::singleShot(15000, reply, [reply] {
+  QTimer::singleShot(10000, reply, [reply] {
     if (!reply->isFinished())
       reply->abort();
   });
   connect(
       reply, &QNetworkReply::finished, this,
-      [this, reply, serial, body, completion = std::move(completion)] {
+      [this, reply, url, ingestKey, jsonBody, serial, attempt, body,
+       completion = std::move(completion)]() mutable {
         if (serial != serial_) {
           reply->deleteLater();
           return;
@@ -183,12 +193,38 @@ void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObje
         reply_ = nullptr;
         *body += reply->readAll();
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
         const bool ok = body->size() <= limit && (code == 200 || code == 201 || code == 204) &&
-                        reply->error() == QNetworkReply::NoError;
-        QString message = ok ? QStringLiteral("Discordの即時チャンネルに投稿しました。")
-                             : QStringLiteral("Discord投稿に失敗しました (HTTP %1)").arg(code);
+                        netErr == QNetworkReply::NoError;
         reply->deleteLater();
-        completion(ok, message);
+        if (ok) {
+          completion(true, QStringLiteral("Discordの即時チャンネルに投稿しました。"));
+          return;
+        }
+        const bool transient = (code == 0 || code >= 500) && attempt == 0;
+        if (transient) {
+          QTimer::singleShot(500, this,
+                             [this, url, ingestKey = std::move(ingestKey),
+                              jsonBody = std::move(jsonBody), serial,
+                              completion = std::move(completion)]() mutable {
+                               sendLoungeAttempt(url, std::move(ingestKey), std::move(jsonBody),
+                                                 serial, 1, std::move(completion));
+                             });
+          return;
+        }
+        QString message;
+        if (code == 0) {
+          if (netErr == QNetworkReply::OperationCanceledError ||
+              netErr == QNetworkReply::TimeoutError) {
+            message = QStringLiteral("Discord Bot への通信がタイムアウトしました。");
+          } else {
+            message = QStringLiteral("Discord Bot に接続できませんでした（%1）。").arg(errStr);
+          }
+        } else {
+          message = QStringLiteral("Discord投稿に失敗しました (HTTP %1)").arg(code);
+        }
+        completion(false, message);
       });
 }
 } // namespace quickscore

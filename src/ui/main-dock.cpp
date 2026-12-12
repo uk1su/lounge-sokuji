@@ -2289,6 +2289,8 @@ void MainDock::syncDiscord(bool postToDiscord, bool resetMatch) {
     return;
   }
   QString endpointStr = QString::fromUtf8(QUICKSCORE_EMBEDDED_BOT_ENDPOINT).trimmed();
+  if (endpointStr.startsWith(QStringLiteral("https://140-245-94-102.sslip.io/")))
+    endpointStr.replace(0, 32, QStringLiteral("https://129-203-155-108.sslip.io/"));
   QString ingestKey = QString::fromUtf8(QUICKSCORE_EMBEDDED_BOT_INGEST_KEY).trimmed();
   if (hasTestDiscordEndpoint_) {
     if (endpointStr.isEmpty())
@@ -2310,6 +2312,8 @@ void MainDock::syncDiscordCourse(const QString &course) {
   if (!hasTestDiscordEndpoint_ && !QSslSocket::supportsSsl())
     return;
   QString endpointStr = QString::fromUtf8(QUICKSCORE_EMBEDDED_BOT_ENDPOINT).trimmed();
+  if (endpointStr.startsWith(QStringLiteral("https://140-245-94-102.sslip.io/")))
+    endpointStr.replace(0, 32, QStringLiteral("https://129-203-155-108.sslip.io/"));
   QString ingestKey = QString::fromUtf8(QUICKSCORE_EMBEDDED_BOT_INGEST_KEY).trimmed();
   if (hasTestDiscordEndpoint_) {
     if (endpointStr.isEmpty())

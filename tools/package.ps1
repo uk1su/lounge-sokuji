@@ -13,7 +13,7 @@ function Resolve-ProjectPath([string]$path) {
 $build = Resolve-ProjectPath $BuildDir
 $output = Resolve-ProjectPath $OutputDir
 $version = (Get-Content -LiteralPath (Join-Path $projectRoot 'buildspec.json') -Raw | ConvertFrom-Json).version
-$package = Join-Path $output ('QuickScore-Jev-API-' + $version)
+$package = Join-Path $output ('lounge-sokuji-dock-v' + $version)
 if (Test-Path -LiteralPath $package) { throw 'Package directory exists. Choose a fresh OutputDir; no files were removed.' }
 Push-Location $projectRoot
 try {

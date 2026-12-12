@@ -274,23 +274,43 @@ int orderedEditScore(const std::u32string &a, const std::u32string &b) {
       std::lround(10000.0 * (1.0 - previous.back() / static_cast<double>(std::max(a.size(), b.size())))));
 }
 
-int scoreEntry(const std::string &ocrClean, const CourseEntry &entry) {
-  const auto input = splitTitle(ocrClean);
-  const auto game = splitTitle(entry.inGame);
-  const auto canonical = splitTitle(entry.canonical);
-  if (!input.prefix.empty() && input.prefix != game.prefix)
+struct PreparedCourseEntry {
+  const char *canonical;
+  CourseTitle game;
+  CourseTitle canon;
+  bool isSfcMc3{false};
+};
+
+const std::vector<PreparedCourseEntry> &preparedCourses() {
+  static const std::vector<PreparedCourseEntry> entries = [] {
+    std::vector<PreparedCourseEntry> out;
+    out.reserve(std::size(kCourseDefinitions));
+    for (const auto &entry : kCourseDefinitions) {
+      out.push_back({
+          entry.canonical,
+          splitTitle(entry.inGame),
+          splitTitle(entry.canonical),
+          std::strcmp(entry.canonical, "SFCマリオサーキット3") == 0,
+      });
+    }
+    return out;
+  }();
+  return entries;
+}
+
+int scoreEntry(const CourseTitle &input, const PreparedCourseEntry &entry) {
+  if (!input.prefix.empty() && input.prefix != entry.game.prefix)
     return 0;
   const bool gba = input.prefix == U"GBA";
   if (std::strcmp(entry.canonical, "GBAスカイガーデン") == 0 && !gba)
     return 0;
   if (std::strcmp(entry.canonical, "スカイガーデン") == 0 && gba)
     return 0;
-  int best = std::max(orderedEditScore(input.body, game.body),
-                      orderedEditScore(input.body, canonical.body));
+  int best = std::max(orderedEditScore(input.body, entry.game.body),
+                      orderedEditScore(input.body, entry.canon.body));
   // Exception: "SFCマリオサーキット3" has a unique trailing '3' in its body,
   // and Windows OCR frequently drops the far-left "SFC" badge.
-  if (input.prefix.empty() && !canonical.prefix.empty() &&
-      std::strcmp(entry.canonical, "SFCマリオサーキット3") != 0)
+  if (input.prefix.empty() && !entry.canon.prefix.empty() && !entry.isSfcMc3)
     best = std::max(0, best - 1200);
   return best;
 }
@@ -393,11 +413,12 @@ std::optional<std::string> CourseRecognizer::matchCourseName(const std::string &
   if (clean.empty())
     return std::nullopt;
 
+  const CourseTitle input = splitTitle(clean);
   int bestScore = 0;
   int secondScore = 0;
   const char *bestCourse = nullptr;
-  for (const auto &entry : kCourseDefinitions) {
-    const int sc = scoreEntry(clean, entry);
+  for (const auto &entry : preparedCourses()) {
+    const int sc = scoreEntry(input, entry);
     if (sc > bestScore) {
       secondScore = bestScore;
       bestScore = sc;

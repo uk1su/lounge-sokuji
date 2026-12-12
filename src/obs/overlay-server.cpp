@@ -21,6 +21,21 @@ QString extractRequestTarget(const QByteArray &requestLine) {
   return target;
 }
 
+bool requestHasMatchingEtag(const QByteArray &headersBlock, const QByteArray &etag) {
+  if (etag.isEmpty())
+    return false;
+  const QList<QByteArray> lines = headersBlock.split('\n');
+  for (const QByteArray &rawLine : lines) {
+    const QByteArray line = rawLine.trimmed();
+    if (line.toLower().startsWith("if-none-match:")) {
+      const QByteArray val = line.mid(14).trimmed();
+      if (val == "*" || val.contains(etag))
+        return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 OverlayServer::OverlayServer(QObject *parent)
@@ -60,8 +75,11 @@ bool OverlayServer::loadHtmlFile(const QString &path) {
 }
 
 void OverlayServer::setState(QByteArray jsonBytes, QByteArray jsBytes) {
+  if (stateJsonBytes_ == jsonBytes && stateJsBytes_ == jsBytes)
+    return;
   stateJsonBytes_ = std::move(jsonBytes);
   stateJsBytes_ = std::move(jsBytes);
+  ++stateRevision_;
 }
 
 void OverlayServer::handleNewConnection() {
@@ -97,13 +115,26 @@ void OverlayServer::handleReadyRead(QTcpSocket *socket) {
   }
 
   const QString path = extractRequestTarget(requestLine);
+  const QByteArray stateEtag = "W/\"" + QByteArray::number(stateRevision_) + "\"";
+  const QByteArray headersBlock = buf.left(headerEnd);
   if (path == QStringLiteral("/") || path == QStringLiteral("/overlay.html")) {
     writeResponse(socket, 200, "OK", "text/html; charset=utf-8", htmlBytes_, headOnly);
   } else if (path == QStringLiteral("/state.json")) {
-    writeResponse(socket, 200, "OK", "application/json; charset=utf-8", stateJsonBytes_, headOnly);
+    if (requestHasMatchingEtag(headersBlock, stateEtag)) {
+      writeResponse(socket, 304, "Not Modified", "application/json; charset=utf-8", {}, true,
+                    stateEtag);
+    } else {
+      writeResponse(socket, 200, "OK", "application/json; charset=utf-8", stateJsonBytes_, headOnly,
+                    stateEtag);
+    }
   } else if (path == QStringLiteral("/overlay-state.js")) {
-    writeResponse(socket, 200, "OK", "application/javascript; charset=utf-8", stateJsBytes_,
-                  headOnly);
+    if (requestHasMatchingEtag(headersBlock, stateEtag)) {
+      writeResponse(socket, 304, "Not Modified", "application/javascript; charset=utf-8", {}, true,
+                    stateEtag);
+    } else {
+      writeResponse(socket, 200, "OK", "application/javascript; charset=utf-8", stateJsBytes_,
+                    headOnly, stateEtag);
+    }
   } else {
     writeResponse(socket, 404, "Not Found", "text/plain; charset=utf-8", "Not Found", headOnly);
   }
@@ -114,7 +145,8 @@ void OverlayServer::writeResponse(QTcpSocket *socket,
                                   const char *reason,
                                   const char *contentType,
                                   const QByteArray &body,
-                                  bool headOnly) {
+                                  bool headOnly,
+                                  const QByteArray &etag) {
   QByteArray header;
   header.append("HTTP/1.1 ");
   header.append(QByteArray::number(statusCode));
@@ -122,9 +154,18 @@ void OverlayServer::writeResponse(QTcpSocket *socket,
   header.append(reason);
   header.append("\r\nContent-Type: ");
   header.append(contentType);
-  header.append("\r\nContent-Length: ");
-  header.append(QByteArray::number(body.size()));
-  header.append("\r\nCache-Control: no-store, max-age=0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+  if (statusCode != 304) {
+    header.append("\r\nContent-Length: ");
+    header.append(QByteArray::number(body.size()));
+  }
+  if (!etag.isEmpty()) {
+    header.append("\r\nETag: ");
+    header.append(etag);
+    header.append("\r\nCache-Control: no-cache");
+  } else {
+    header.append("\r\nCache-Control: no-store, max-age=0");
+  }
+  header.append("\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
 
   socket->write(header);
   if (!headOnly && !body.isEmpty())

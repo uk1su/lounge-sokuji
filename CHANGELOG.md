@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.6 (2026-12-12)
+
+- Oracle Cloud ARM サーバー（`129-203-155-108.sslip.io`）への直接接続へ移行し、2段プロキシ経由の遅延を解消。
+- `DiscordSender::sendLounge` に `Accept-Encoding: gzip`・10秒タイムアウト・一時エラー（`code == 0` / `5xx`）時の 500ms 後 1回自動リトライを追加。
+- ローカル `OverlayServer` の `/state.json`・`/overlay-state.js` に `ETag` / `If-None-Match` (`304 Not Modified`) を実装。
+- 全 96 コースの `splitTitle` 事前計算テーブルを導入し、配布 ZIP 名を `lounge-sokuji-dock-v<version>.zip` へ変更。
+
 ## 1.0.5 (2026-12-10)
 
 - 720p（1280×720）や圧縮ノイズ・ぼやけがある映像でもコース読み取りと順位検出・集計が安定するよう改善。

@@ -1,9 +1,10 @@
 # 引き継ぎ状態
 
-最終更新: 2026-12-10。リポジトリのソースは1.0.5。主経路はTypeSafe Jev API。
+最終更新: 2026-12-12。リポジトリのソースは1.0.6。主経路はTypeSafe Jev API。
 
 ## 今回完了したこと
 
+- v1.0.6: Oracle ARM サーバー直接接続化、`sendLounge` の gzip/タイムアウト/1回安全リトライ、ローカル `OverlayServer` の `ETag`/`304`、コース照合テーブル事前計算、配布 ZIP 名の `lounge-sokuji-dock-v<version>.zip` 化を実施。
 - v1.0.5: 720p や圧縮ノイズ・ぼやけがある映像向けに、滑らか補間（`SmoothTransformation` / `SmoothPixmapTransform`）、順位・`+` 記号レイアウト検出の探索範囲と閾値調整、コース帯 3×3 近傍平均判定、背景輝度自動推定＋アンシャープマスク OCR フォールバック、720p/JPEG Q65 回帰テストを実装。
 - v1.0.3: 映像ソース保存を `currentIndexChanged` へ切り替え、一覧再構築中は `QSignalBlocker` で通知を抑止。v1.0.2 の `activated` 接続が環境によって選択変更を拾わない問題を回避する。
 - v1.0.2: Lounge ドックの「映像」ソースは、ユーザーによる選択直後に `settings.ini` の `sourceKey` へ保存する。起動時・シーンコレクション変更時の自動一覧更新では保存しないため、一時的な既定ソースで保存済み選択を上書きしない。

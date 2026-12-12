@@ -19,6 +19,8 @@ public:
                   Completion completion);
 
 private:
+  void sendLoungeAttempt(QUrl url, QString ingestKey, QByteArray jsonBody, uint64_t serial,
+                         int attempt, Completion completion);
   QNetworkAccessManager manager_;
   QPointer<QNetworkReply> reply_;
   QUrl testEndpoint_;
