@@ -1,6 +1,8 @@
 name: Build macOS Plugin
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -41,6 +43,7 @@ jobs:
           QT_PREFIX="$(brew --prefix qt@6)"
           cmake -S . -B build-macos -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_PREFIX_PATH="$QT_PREFIX;/Applications/OBS.app/Contents/Frameworks" \
             -DQUICKSCORE_DEPENDENCIES="/tmp/obs-sdk" \
             -DQUICKSCORE_EMBEDDED_JEV_API_KEY="$JEV_KEY" \
@@ -49,6 +52,25 @@ jobs:
             -DQUICKSCORE_EMBEDDED_BOT_INGEST_KEY="$BOT_KEY" \
             -DBUILD_TESTING=OFF
           cmake --build build-macos --parallel 4
+
+      - name: Fixup Qt and rpath load commands
+        run: |
+          BIN="build-macos/mk8dx-quickscore.plugin/Contents/MacOS/mk8dx-quickscore"
+          echo "=== Before fixup ==="
+          otool -L "$BIN"
+          while IFS= read -r dep; do
+            fw="$(echo "$dep" | sed -nE 's/.*\/(Qt[A-Za-z0-9_]+)\.framework.*/\1/p')"
+            if [ -n "$fw" ] && [[ "$dep" != @rpath/* ]]; then
+              install_name_tool -change "$dep" "@rpath/${fw}.framework/Versions/A/${fw}" "$BIN"
+            fi
+          done < <(otool -L "$BIN" | awk 'NR>1 {print $1}')
+          install_name_tool -add_rpath "@executable_path/../Frameworks" "$BIN" 2>/dev/null || true
+          echo "=== After fixup ==="
+          otool -L "$BIN"
+          if otool -L "$BIN" | grep -E '(/opt/homebrew/|/tmp/)' >/dev/null; then
+            echo "ERROR: Forbidden absolute path remains in otool -L output"
+            exit 1
+          fi
 
       - name: Package macOS ZIP
         run: |

@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.23)
 project(mk8dx-quickscore VERSION 1.0.11 LANGUAGES CXX)
 if(APPLE)
   enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 17)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +78,7 @@ function(configure_core target)
     target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(${target} PRIVATE windowsapp windowscodecs ole32 advapi32)
   elseif(APPLE)
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
     target_link_libraries(${target} PRIVATE "-framework Vision" "-framework CoreGraphics" "-framework Foundation")
   endif()
   if(MSVC)
@@ -94,6 +97,8 @@ if(APPLE)
     MACOSX_BUNDLE_GUI_IDENTIFIER "jp.itf.mk8dx-quickscore"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    BUILD_RPATH "@executable_path/../Frameworks"
+    INSTALL_RPATH "@executable_path/../Frameworks"
   )
   install(TARGETS mk8dx-quickscore LIBRARY DESTINATION . BUNDLE DESTINATION .)
 else()
