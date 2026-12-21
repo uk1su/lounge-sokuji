@@ -956,19 +956,22 @@ void MainDock::stopAggregation(bool autoFinished, bool syncOverlay) {
 }
 
 bool MainDock::checkAutoFinish(bool syncOverlay) {
-  if (!running_ || session_.effectiveRaceCount() < 12)
+  const int targetRaces = effectiveTargetRaceCount();
+  if (!running_ || activeRaceCount() < targetRaces)
     return false;
+  autoFinishedByLimit_ = true;
   loungeOverlayActive_ = true;
   if (!loungeOverlayUntilUtc_.isValid())
     loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(300);
   stopAggregation(true, syncOverlay);
-  setStatus(tr("12レース終了したため自動停止しました。"));
+  setStatus(tr("%1レース終了したため自動停止しました。").arg(targetRaces));
   return true;
 }
 
 void MainDock::startAggregation() {
   if (running_)
     return;
+  autoFinishedByLimit_ = false;
   if (!storageOk_) {
     QMessageBox::warning(this, tr("保存データの確認"),
                          tr("保存データに読み込みエラーがあります。元ファイルを退避・確認してOBSを"
@@ -1102,6 +1105,10 @@ void MainDock::workerLoop() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
   CourseRecognizer courseRec;
+  QElapsedTimer diagTimer;
+  diagTimer.start();
+  qint64 lastCourseMissLogMs = -30000;
+  qint64 lastScreenCheckLogMs = -30000;
   for (;;) {
     QImage image;
     std::vector<std::string> tags;
@@ -1125,14 +1132,35 @@ void MainDock::workerLoop() {
       QString courseName;
       if (CourseRecognizer::isCourseScreen(image)) {
         result.courseScreenVisible = true;
-        if (auto c = courseRec.recognize(image))
-          courseName = QString::fromStdString(*c);
+        const CourseDebugInfo dbg = courseRec.recognizeWithDebug(image);
+        if (dbg.matched) {
+          courseName = QString::fromStdString(*dbg.matched);
+        } else {
+          const qint64 nowMs = diagTimer.elapsed();
+          if (nowMs - lastCourseMissLogMs >= 3000) {
+            lastCourseMissLogMs = nowMs;
+            blog(LOG_INFO,
+                 "[MK8DX QuickScore] course-diag miss: size=%dx%d engine=%d(%s) err=\"%s\" bg=%d "
+                 "p1=\"%s\" p2=\"%s\" p3=\"%s\" best=\"%s\"(%d/%d)",
+                 dbg.width, dbg.height, dbg.engineAvailable ? 1 : 0, dbg.engineLang.c_str(),
+                 dbg.engineError.c_str(), dbg.bgLuma, dbg.pass1Raw.c_str(), dbg.pass2Raw.c_str(),
+                 dbg.pass3Raw.c_str(), dbg.bestCandidate.c_str(), dbg.bestScore, dbg.secondScore);
+          }
+        }
         result.standings.reserve(12);
         result.evidence.resize(12);
         for (int r = 0; r < 12; ++r)
           result.standings.push_back({r + 1, {}, 0});
       } else {
         result = analyzer_->read(image, tags, {}, false, true);
+        if (result.layout.anchors < 3) {
+          const qint64 nowMs = diagTimer.elapsed();
+          if (nowMs - lastScreenCheckLogMs >= 15000) {
+            lastScreenCheckLogMs = nowMs;
+            const std::string desc = CourseRecognizer::describeCourseScreenCheck(image);
+            blog(LOG_INFO, "[MK8DX QuickScore] course-screen check: %s", desc.c_str());
+          }
+        }
       }
       result.detectedCourse = std::move(courseName);
     } catch (const std::exception &e) {
@@ -2208,7 +2236,7 @@ bool MainDock::commit(const std::vector<Standing> &standings, bool corrected, co
   updateScores();
   refreshRaceHistory();
   updatePreview(raw.image, standings);
-  if (running_ && session_.effectiveRaceCount() >= 12) {
+  if (running_ && activeRaceCount() >= effectiveTargetRaceCount()) {
     loungeOverlayActive_ = true;
     loungeOverlayUntilUtc_ = QDateTime::currentDateTimeUtc().addSecs(300);
   }
@@ -2257,6 +2285,9 @@ void MainDock::resetSession() {
   refreshRaceHistory();
   loungeOverlayActive_ = false;
   loungeOverlayUntilUtc_ = {};
+  discordDeletedObsRaces_.clear();
+  discordTotalRaces_ = 12;
+  autoFinishedByLimit_ = false;
   if (postDiscord_->isChecked())
     syncDiscord(true, true);
   setStatus(tr("集計をリセットしました。次のレースを待機します。"));
@@ -2407,6 +2438,43 @@ QJsonObject MainDock::buildLoungePayload(bool postToDiscord, bool resetMatch) co
   return obj;
 }
 
+int MainDock::effectiveTargetRaceCount() const {
+  return std::clamp(discordTotalRaces_, 1, 48);
+}
+
+int MainDock::activeRaceCount() const {
+  int total = session_.hasPendingFirstRace() ? 1 : 0;
+  for (const auto &race : session_.races()) {
+    if (discordDeletedObsRaces_.count(race.number) == 0)
+      total += std::max(1, race.raceSpan);
+  }
+  return total;
+}
+
+void MainDock::applyDiscordLoungeResponse(const QJsonObject &response) {
+  const QJsonObject lounge = response.value(QStringLiteral("lounge")).toObject();
+  if (lounge.isEmpty())
+    return;
+  if (lounge.contains(QStringLiteral("total_races"))) {
+    discordTotalRaces_ = std::clamp(lounge.value(QStringLiteral("total_races")).toInt(12), 1, 48);
+  }
+  discordDeletedObsRaces_.clear();
+  const QJsonObject edits = lounge.value(QStringLiteral("manual_edits")).toObject();
+  const QJsonArray deleted = edits.value(QStringLiteral("deleted_races")).toArray();
+  for (const auto &v : deleted) {
+    const int obsNo = v.toInt(0);
+    if (obsNo > 0)
+      discordDeletedObsRaces_.insert(obsNo);
+  }
+  if (autoFinishedByLimit_ && !running_ && activeRaceCount() < effectiveTargetRaceCount()) {
+    autoFinishedByLimit_ = false;
+    startAggregation();
+    setStatus(tr("Discord側の削除/レース数変更を反映し、集計を自動再開しました（%1/%2R）。")
+                  .arg(activeRaceCount())
+                  .arg(effectiveTargetRaceCount()));
+  }
+}
+
 void MainDock::syncDiscord(bool postToDiscord, bool resetMatch) {
   if (!discord_ || !postDiscord_ || !postDiscord_->isChecked())
     return;
@@ -2426,9 +2494,12 @@ void MainDock::syncDiscord(bool postToDiscord, bool resetMatch) {
   }
   const auto payload = buildLoungePayload(postToDiscord, resetMatch);
   discord_->sendLounge(QUrl(endpointStr), ingestKey, payload,
-                       [this](bool ok, const QString &message) {
-                         if (!ok)
+                       [this](bool ok, const QString &message, const QJsonObject &response) {
+                         if (!ok) {
                            setStatus(message, "#ffb74d");
+                           return;
+                         }
+                         applyDiscordLoungeResponse(response);
                        });
 }
 
@@ -2452,9 +2523,12 @@ void MainDock::syncDiscordCourse(const QString &course) {
   payload.insert("event", QStringLiteral("course"));
   payload.insert("course", course);
   discord_->sendLounge(QUrl(endpointStr), ingestKey, payload,
-                       [this](bool ok, const QString &message) {
-                         if (!ok)
+                       [this](bool ok, const QString &message, const QJsonObject &response) {
+                         if (!ok) {
                            setStatus(message, "#ffb74d");
+                           return;
+                         }
+                         applyDiscordLoungeResponse(response);
                        });
 }
 

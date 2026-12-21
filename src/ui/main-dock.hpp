@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -129,6 +130,9 @@ private:
   void learnOverridesFromReview(const std::vector<Standing> &confirmed);
   void syncDiscord(bool postToDiscord = true, bool resetMatch = false);
   void syncDiscordCourse(const QString &course);
+  void applyDiscordLoungeResponse(const QJsonObject &response);
+  int effectiveTargetRaceCount() const;
+  int activeRaceCount() const;
   QJsonObject buildLoungePayload(bool postToDiscord, bool resetMatch = false) const;
 
   QString configDirectory_, savedSource_;
@@ -165,6 +169,9 @@ private:
   bool running_ = false, reviewing_ = false, storageOk_ = true;
   bool japaneseOcrAvailable_ = true;
   bool loungeOverlayActive_ = false;
+  bool autoFinishedByLimit_ = false;
+  int discordTotalRaces_ = 12;
+  std::set<int> discordDeletedObsRaces_;
   QDateTime loungeOverlayUntilUtc_;
   EditMode editMode_ = EditMode::None;
   int editingRaceIndex_ = -1;

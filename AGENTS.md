@@ -1,14 +1,21 @@
 # Working on Lounge Sokuji / QuickScore
 
-This is a Windows C++17 / Qt6 OBS plugin. Start with README.md and docs/HANDOFF.md.
+This is a C++17 / Qt6 OBS plugin (`mk8dx-quickscore`, v1.0.x). Start with `README.md` and `docs/HANDOFF.md` (note: some sections in `docs/HANDOFF.md` are historical; keep current v1.0.x dock behavior in mind).
 
-- Active recognition: src/ui/main-dock.cpp -> src/core/jev-api-reader.cpp -> TypeSafe Jev 1.14 HTTP API. Legacy LocalReader and Python workers are not the active API path. Do not accidentally restore the GPU startup dependency.
-- Preserve the existing score line, UTF-8 score.txt without a trailing newline, and Discord's explicit send button behavior.
-- Result detection is independent of name recognition. Preserve stable frames, the initial non-result guard, one automatic request per result cycle, and cancellation of late replies.
-- Never fill unknown teams from team capacity. Keep the unknown choice and all confidence / probability / margin checks. Team sizes and the 82-point total validate a result; they are not evidence for missing names.
-- A team's first grapheme identifies it; the user's team is the first configured tag, never a hardcoded ITF. Preserve NFKC / case / kana identity rules and distinguish voiced kana.
-- Only a manually confirmed result may teach the CPU template bank. API answers alone must not train it.
-- API keys and PATs stay outside Git. Use Windows Credential Manager or process-scoped environment variables. Never print secrets, put them in remote URLs, or commit screenshots, session history, settings, or raw capture reports.
-- Tests are documented in docs/TESTING.md. Mock HTTP tests do not prove live recognition accuracy. Real API calls cost money; use the session's authorization and a bounded fixture set, not an unbounded retry loop.
-- Before replacing an installed DLL, verify OBS is stopped. If it is running, finish the tested package first and coordinate closure with the user unless the session already authorizes stopping it. Back up, install, compare hashes, then verify the restart log separately from libobs tests.
-- Keep README, CHANGELOG, and the handoff status accurate when changing the implementation. Separate an available package from the version currently loaded by OBS.
+## Architecture & Invariants
+
+- **Active recognition**: `src/ui/main-dock.cpp` -> `src/core/jev-api-reader.cpp` -> TypeSafe Jev 1.14 HTTP API. Legacy LocalReader and Python workers are not the active API path. Do not accidentally restore the GPU startup dependency.
+- **Outputs & Discord**: Preserve the existing score line, UTF-8 `score.txt` without a trailing newline, and Discord auto-post behavior (v1.0.9+ keeps auto-post enabled and hides the checkbox from the dock UI).
+- **Result detection**: Independent of name recognition. Preserve stable frames, the initial non-result guard, one automatic request per result cycle, and cancellation of late replies.
+- **Team completion (single-deficit deduction)**: Single-deficit completion (消去法) IS enabled when missing rows belong to a single deficit team; still never guess or fill across multiple deficit teams. Keep confidence / probability / margin checks. Team sizes and the 82-point total validate a result.
+- **Team identity**: A team's first grapheme identifies it; the user's team is the first configured tag, never a hardcoded `ITF`. Preserve NFKC / case / kana identity rules and distinguish voiced kana.
+- **Dock review UI & template learning**: v1.0.0+ simplified the dock UI (`MainDock::review()` skips the manual confirmation UI). Never auto-train the CPU template bank from unverified API answers alone.
+- **Course recognition**: Total race count is fixed at 12R. `CourseRecognizer::resolveCourseInput()` (`src/core/course-aliases.hpp`) normalizes player aliases to official course names.
+
+## Cross-Agent & Security Rules
+
+- **No unapproved git writes**: Never run `git commit` or `git push` without explicit human approval. Keep edits minimal and do not revert unrelated uncommitted changes.
+- **Secrets**: API keys and PATs stay outside Git (`cmake/local-secrets.cmake` is gitignored). Use Windows Credential Manager or process-scoped environment variables. Never print secrets, put them in remote URLs, or commit screenshots, session history, settings, or raw capture reports.
+- **Platform boundary (Linux VM vs Windows/macOS)**: Building `mk8dx-quickscore` and running CTest (`tests/`) require Windows (MSVC / Qt6 / obs-deps / C++/WinRT) or macOS (Apple Vision). Do not attempt to compile Windows WinRT/libobs targets on a Linux VM; restrict Linux VM work here to platform-agnostic logic/docs inspection.
+- **Testing & OBS DLL deployment**: Mock HTTP tests (`tests/mock-http.hpp`) do not prove live recognition accuracy; real Jev API calls cost money—never run unbounded retry loops. Before replacing an installed OBS DLL, verify OBS is stopped, back up, install, compare SHA-256 hashes, then verify the restart log separately from libobs tests.
+- **Docs**: Keep `README.md`, `CHANGELOG.md`, and handoff status accurate when changing the implementation.

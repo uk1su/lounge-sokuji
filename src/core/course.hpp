@@ -12,6 +12,22 @@ namespace quickscore {
 
 const std::vector<std::string> &canonicalCourseNames();
 
+struct CourseDebugInfo {
+  bool engineAvailable{false};
+  std::string engineLang;
+  std::string engineError;
+  int width{0};
+  int height{0};
+  int bgLuma{0};
+  std::string pass1Raw;
+  std::string pass2Raw;
+  std::string pass3Raw;
+  std::string bestCandidate;
+  int bestScore{0};
+  int secondScore{0};
+  std::optional<std::string> matched;
+};
+
 class CourseRecognizer {
 public:
   CourseRecognizer();
@@ -19,9 +35,11 @@ public:
 
   static bool isJapaneseOcrAvailable();
   static bool isCourseScreen(const QImage &source);
+  static std::string describeCourseScreenCheck(const QImage &source);
   static std::optional<std::string> matchCourseName(const std::string &rawOcrText);
   static std::optional<std::string> resolveCourseInput(const std::string &rawInput);
   std::optional<std::string> recognize(const QImage &source);
+  CourseDebugInfo recognizeWithDebug(const QImage &source);
 
 private:
   struct Impl;

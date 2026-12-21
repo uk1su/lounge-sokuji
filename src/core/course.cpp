@@ -321,6 +321,8 @@ struct CourseRecognizer::Impl {
 #ifdef _WIN32
   winrt::Windows::Media::Ocr::OcrEngine engine{nullptr};
   bool engineAttempted{false};
+  std::string engineLang;
+  std::string lastError;
   winrt::Windows::Media::Ocr::OcrEngine &ensureEngine() {
     static thread_local const bool init = [] {
       try {
@@ -337,7 +339,14 @@ struct CourseRecognizer::Impl {
         engine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(lang);
         if (!engine)
           engine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
+        if (engine)
+          engineLang = winrt::to_string(engine.RecognizerLanguage().LanguageTag());
+        else
+          lastError = "OcrEngine null";
+      } catch (const winrt::hresult_error &e) {
+        lastError = winrt::to_string(e.message());
       } catch (...) {
+        lastError = "ensureEngine unknown exception";
       }
     }
     return engine;
@@ -385,27 +394,136 @@ bool CourseRecognizer::isCourseScreen(const QImage &source) {
     return {rSum / count, gSum / count, bSum / count};
   };
 
+  auto lumaOf = [](const std::array<int, 3> &c) -> int {
+    return (c[0] + c[1] + c[2]) / 3;
+  };
+
+  int topMax = 0, botMax = 0;
+  int edgeLumaSum = 0;
   for (int x : {600, 960, 1300}) {
     const auto top = sampleAvgRgb(x, 900);
-    if (top[0] > 55 || top[1] > 55 || top[2] > 55)
-      return false;
+    topMax = std::max({topMax, top[0], top[1], top[2]});
+    edgeLumaSum += lumaOf(top);
     const auto bot = sampleAvgRgb(x, 1060);
-    if (bot[0] > 55 || bot[1] > 55 || bot[2] > 55)
-      return false;
+    botMax = std::max({botMax, bot[0], bot[1], bot[2]});
+    edgeLumaSum += lumaOf(bot);
+  }
+  const int edgeLuma = edgeLumaSum / 6;
+
+  // Collect strip interior samples (10 points across y=956 and y=1024).
+  std::array<std::array<int, 3>, 10> stripRgb{};
+  std::array<int, 10> stripLuma{};
+  int stripIdx = 0;
+  int strictGrayCount = 0;
+  for (int y : {956, 1024}) {
+    for (int x : {600, 750, 900, 1050, 1200}) {
+      const auto p = sampleAvgRgb(x, y);
+      stripRgb[size_t(stripIdx)] = p;
+      stripLuma[size_t(stripIdx)] = lumaOf(p);
+      const int minv = std::min({p[0], p[1], p[2]});
+      const int maxv = std::max({p[0], p[1], p[2]});
+      if (minv >= 120 && maxv <= 220 && (maxv - minv) <= 28)
+        ++strictGrayCount;
+      ++stripIdx;
+    }
   }
 
+  // Fast path: original strict neutral-gray rule (0 extra overhead on standard captures).
+  if (topMax <= 55 && botMax <= 55 && strictGrayCount >= 8)
+    return true;
+
+  // Filter / color-range / gamma tolerant path:
+  // Accept tinted/shifted banners if top & bottom edges remain dark relative to a uniform bright strip.
+  if (topMax > 90 || botMax > 90 || edgeLuma > 65)
+    return false;
+
+  // Estimate strip median luminance and color cast from the samples.
+  std::array<int, 10> sortedLuma = stripLuma;
+  std::sort(sortedLuma.begin(), sortedLuma.end());
+  const int medLuma = (sortedLuma[4] + sortedLuma[5]) / 2;
+
+  // Must be clearly brighter than the dark framing above & below the banner.
+  if (medLuma < 85 || medLuma > 245 || (medLuma - edgeLuma) < 55)
+    return false;
+
+  // Compute median RGB cast of the strip so color-graded / LUT / warm / cool filters pass
+  // while colorful random gameplay frames are still rejected.
+  std::array<int, 10> rs{}, gs{}, bs{};
+  for (size_t i = 0; i < 10; ++i) {
+    rs[i] = stripRgb[i][0];
+    gs[i] = stripRgb[i][1];
+    bs[i] = stripRgb[i][2];
+  }
+  std::sort(rs.begin(), rs.end());
+  std::sort(gs.begin(), gs.end());
+  std::sort(bs.begin(), bs.end());
+  const int medR = (rs[4] + rs[5]) / 2;
+  const int medG = (gs[4] + gs[5]) / 2;
+  const int medB = (bs[4] + bs[5]) / 2;
+  const int medChroma = std::max({medR, medG, medB}) - std::min({medR, medG, medB});
+  if (medChroma > 75)
+    return false;
+
+  int consistentCount = 0;
+  for (size_t i = 0; i < 10; ++i) {
+    const auto &p = stripRgb[i];
+    const int dLuma = std::abs(stripLuma[i] - medLuma);
+    const int dCast =
+        (std::abs(p[0] - medR) + std::abs(p[1] - medG) + std::abs(p[2] - medB)) / 3;
+    if (dLuma <= 35 && dCast <= 28)
+      ++consistentCount;
+  }
+  return consistentCount >= 8;
+}
+
+std::string CourseRecognizer::describeCourseScreenCheck(const QImage &source) {
+  if (source.isNull() || source.width() <= 0 || source.height() <= 0)
+    return "null_image";
+
+  auto sampleAvgRgb = [&](int x1920, int y1080) -> std::array<int, 3> {
+    const int cx = std::clamp(static_cast<int>(std::lround(x1920 * double(source.width()) / 1920.0)),
+                              0, source.width() - 1);
+    const int cy = std::clamp(static_cast<int>(std::lround(y1080 * double(source.height()) / 1080.0)),
+                              0, source.height() - 1);
+    int rSum = 0, gSum = 0, bSum = 0, count = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+      const int sy = std::clamp(cy + dy, 0, source.height() - 1);
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int sx = std::clamp(cx + dx, 0, source.width() - 1);
+        const QRgb p = source.pixel(sx, sy);
+        rSum += qRed(p);
+        gSum += qGreen(p);
+        bSum += qBlue(p);
+        ++count;
+      }
+    }
+    return {rSum / count, gSum / count, bSum / count};
+  };
+
+  int topMax = 0, botMax = 0;
+  for (int x : {600, 960, 1300}) {
+    const auto top = sampleAvgRgb(x, 900);
+    topMax = std::max({topMax, top[0], top[1], top[2]});
+    const auto bot = sampleAvgRgb(x, 1060);
+    botMax = std::max({botMax, bot[0], bot[1], bot[2]});
+  }
   int grayCount = 0;
   for (int y : {956, 1024}) {
     for (int x : {600, 750, 900, 1050, 1200}) {
       const auto p = sampleAvgRgb(x, y);
-      const int r = p[0], g = p[1], b = p[2];
-      const int minv = std::min({r, g, b});
-      const int maxv = std::max({r, g, b});
+      const int minv = std::min({p[0], p[1], p[2]});
+      const int maxv = std::max({p[0], p[1], p[2]});
       if (minv >= 120 && maxv <= 220 && (maxv - minv) <= 28)
         ++grayCount;
     }
   }
-  return grayCount >= 8;
+  return QString("size=%1x%2 top_max=%3 bot_max=%4 gray=%5/10")
+      .arg(source.width())
+      .arg(source.height())
+      .arg(topMax)
+      .arg(botMax)
+      .arg(grayCount)
+      .toStdString();
 }
 
 std::optional<std::string> CourseRecognizer::matchCourseName(const std::string &rawOcrText) {
@@ -480,13 +598,52 @@ std::optional<std::string> CourseRecognizer::resolveCourseInput(const std::strin
 }
 
 std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
+  return recognizeWithDebug(source).matched;
+}
+
+CourseDebugInfo CourseRecognizer::recognizeWithDebug(const QImage &source) {
+  CourseDebugInfo info;
+  info.width = source.width();
+  info.height = source.height();
+
+  auto updateBest = [&](const std::string &rawText) {
+    const std::string clean = normalizeText(rawText);
+    if (clean.empty())
+      return;
+    const CourseTitle input = splitTitle(clean);
+    int best = 0;
+    int second = 0;
+    const char *bestCourse = nullptr;
+    for (const auto &entry : preparedCourses()) {
+      const int sc = scoreEntry(input, entry);
+      if (sc > best) {
+        second = best;
+        best = sc;
+        bestCourse = entry.canonical;
+      } else {
+        second = std::max(second, sc);
+      }
+    }
+    if (best > info.bestScore && bestCourse) {
+      info.bestScore = best;
+      info.secondScore = second;
+      info.bestCandidate = bestCourse;
+    }
+  };
+
 #ifdef _WIN32
-  if (!impl_ || !impl_->ensureEngine())
-    return std::nullopt;
+  if (!impl_ || !impl_->ensureEngine()) {
+    info.engineAvailable = false;
+    if (impl_)
+      info.engineError = impl_->lastError;
+    return info;
+  }
+  info.engineAvailable = true;
+  info.engineLang = impl_->engineLang;
 
   const QImage im = ensureHdArgb32(source);
   if (im.isNull())
-    return std::nullopt;
+    return info;
 
   auto runOcr = [&](const QImage &area) -> std::string {
     const QImage premul = area.format() == QImage::Format_ARGB32_Premultiplied
@@ -510,26 +667,34 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
         }
       }
       rawText = winrt::to_string(impl_->engine.RecognizeAsync(bitmap).get().Text());
+    } catch (const winrt::hresult_error &e) {
+      info.engineError = winrt::to_string(e.message());
     } catch (...) {
+      info.engineError = "RecognizeAsync unknown exception";
     }
     return rawText;
   };
 
   QImage titleArea = im.copy(450, 945, 1000, 90);
-  if (auto matched = matchCourseName(runOcr(titleArea)))
-    return matched;
+  info.pass1Raw = runOcr(titleArea);
+  updateBest(info.pass1Raw);
+  if (auto matched = matchCourseName(info.pass1Raw)) {
+    info.matched = matched;
+    return info;
+  }
 
-  // Fallback for noisy/low-contrast banners: trim cup icon & right scene, upscale 2x,
-  // estimate the gray strip background luminance, and stretch dark low-chroma glyphs onto white.
+  // Fallback for noisy, color-filtered, low-contrast, or partial-range banners:
+  // trim cup icon & right scene, upscale 2x, estimate the strip background RGB cast
+  // and luminance from the top/bottom border rows, and normalize dark glyphs onto white.
   const QImage upStrip = im.copy(470, 950, 930, 80)
                              .scaled(1860, 160, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                              .convertToFormat(QImage::Format_ARGB32);
   const int stripW = upStrip.width();
   const int stripH = upStrip.height();
-  int bgSum = 0;
+  int64_t bgRSum = 0, bgGSum = 0, bgBSum = 0;
   int bgCount = 0;
   for (int y = 0; y < stripH; ++y) {
-    if (y >= 10 && y < stripH - 10)
+    if (y >= 12 && y < stripH - 12)
       continue;
     const QRgb *line = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
     for (int x = 0; x < stripW; ++x) {
@@ -538,29 +703,65 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
       const int minv = std::min({r, g, b});
       const int maxv = std::max({r, g, b});
       const int luma = (r + g + b) / 3;
-      if (maxv - minv <= 35 && luma >= 115 && luma <= 230) {
-        bgSum += luma;
+      // Wide chroma & luminance range so warm/cool/LUT/sepia filters and Partial range still estimate background.
+      if (maxv - minv <= 85 && luma >= 80 && luma <= 245) {
+        bgRSum += r;
+        bgGSum += g;
+        bgBSum += b;
         ++bgCount;
       }
     }
   }
-  const int bgLuma = bgCount > 0 ? (bgSum / bgCount) : 175;
+  const int bgR = bgCount > 0 ? int(bgRSum / bgCount) : 175;
+  const int bgG = bgCount > 0 ? int(bgGSum / bgCount) : 175;
+  const int bgB = bgCount > 0 ? int(bgBSum / bgCount) : 175;
+  const int bgLuma = (bgR + bgG + bgB) / 3;
+  info.bgLuma = bgLuma;
 
-  auto buildStretchedStrip = [&](const std::vector<int> *sharpenedLuma, int lowOff, int highOff) {
+  // Build normalized luminance map relative to estimated strip background RGB cast.
+  std::vector<int> rawLuma(size_t(stripW * stripH));
+  std::vector<int> hist(256, 0);
+  int minGlyphLuma = bgLuma;
+  for (int y = 0; y < stripH; ++y) {
+    const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
+    for (int x = 0; x < stripW; ++x) {
+      const QRgb p = srcLine[x];
+      const int r = qRed(p), g = qGreen(p), b = qBlue(p);
+      // Project onto neutral luminance adjusted by background cast difference.
+      const int luma = std::clamp(((r - bgR) + (g - bgG) + (b - bgB)) / 3 + bgLuma, 0, 255);
+      rawLuma[size_t(y * stripW + x)] = luma;
+      ++hist[size_t(luma)];
+    }
+  }
+  // Estimate dark glyph floor (~1.5th percentile) and strip contrast span automatically.
+  const int lowTarget = (stripW * stripH) * 15 / 1000;
+  int cum = 0;
+  for (int v = 0; v < 256; ++v) {
+    cum += hist[size_t(v)];
+    if (cum >= lowTarget) {
+      minGlyphLuma = v;
+      break;
+    }
+  }
+  const int contrastSpan = std::max(28, bgLuma - minGlyphLuma);
+
+  // Adaptive chroma-aware contrast stretch: uses actual contrast span so low-contrast,
+  // gamma-shifted, or color-filtered banners stretch cleanly to black-on-white.
+  auto buildStretchedStrip = [&](const std::vector<int> *lumaBuf, int lowBound, int highBound) {
     QImage out(stripW, stripH, QImage::Format_ARGB32);
-    const int lowBound = std::max(0, bgLuma - lowOff);
-    const int denom = std::max(16, (bgLuma - highOff) - lowBound);
+    const int denom = std::max(16, highBound - lowBound);
     for (int y = 0; y < stripH; ++y) {
       const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
       QRgb *dstLine = reinterpret_cast<QRgb *>(out.scanLine(y));
       for (int x = 0; x < stripW; ++x) {
         const QRgb p = srcLine[x];
         const int r = qRed(p), g = qGreen(p), b = qBlue(p);
-        const int minv = std::min({r, g, b});
-        const int maxv = std::max({r, g, b});
+        // Reject only pixels that are strongly saturated *relative to the estimated background cast*.
+        const int relChroma =
+            (std::abs((r - bgR) - (g - bgG)) + std::abs((g - bgG) - (b - bgB))) / 2;
         int v = 255;
-        if (maxv - minv <= 55) {
-          const int luma = sharpenedLuma ? (*sharpenedLuma)[size_t(y * stripW + x)] : (r + g + b) / 3;
+        if (relChroma <= 65) {
+          const int luma = (*lumaBuf)[size_t(y * stripW + x)];
           v = std::clamp((luma - lowBound) * 255 / denom, 0, 255);
         }
         dstLine[x] = qRgba(v, v, v, 255);
@@ -569,18 +770,30 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
     return out;
   };
 
-  if (auto matched = matchCourseName(runOcr(buildStretchedStrip(nullptr, 105, 30))))
-    return matched;
+  // Pass 2: adaptive chroma-aware stretch based on measured strip contrast.
+  const int p2Low = std::clamp(bgLuma - std::max(105, int(contrastSpan * 0.90)), 0, bgLuma - 20);
+  const int p2High = std::clamp(bgLuma - std::max(18, int(contrastSpan * 0.22)), p2Low + 16, 255);
+  info.pass2Raw = runOcr(buildStretchedStrip(&rawLuma, p2Low, p2High));
+  updateBest(info.pass2Raw);
+  if (auto matched = matchCourseName(info.pass2Raw)) {
+    info.matched = matched;
+    return info;
+  }
 
-  // Pass 3 fallback for blurry 720p/compressed streams: apply a light 3x3 unsharp mask before stretching.
-  std::vector<int> rawLuma(size_t(stripW * stripH));
-  for (int y = 0; y < stripH; ++y) {
-    const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
-    for (int x = 0; x < stripW; ++x) {
-      const QRgb p = srcLine[x];
-      rawLuma[size_t(y * stripW + x)] = (qRed(p) + qGreen(p) + qBlue(p)) / 3;
+  // Estimate blurriness (mean horizontal gradient magnitude inside the title band).
+  int64_t gradSum = 0;
+  int gradCount = 0;
+  for (int y = 20; y < stripH - 20; y += 2) {
+    for (int x = 2; x < stripW - 2; x += 2) {
+      gradSum += std::abs(rawLuma[size_t(y * stripW + x + 1)] - rawLuma[size_t(y * stripW + x - 1)]);
+      ++gradCount;
     }
   }
+  const double avgGrad = gradCount > 0 ? double(gradSum) / double(gradCount) : 10.0;
+  // Boost sharpening strength automatically when the stream is blurry (e.g., 720p or low bitrate).
+  const double sharpAmount = (avgGrad < 6.0) ? 2.0 : (avgGrad < 10.0 ? 1.5 : 1.0);
+
+  // Pass 3: adaptive unsharp mask + contrast stretch.
   std::vector<int> sharpLuma(size_t(stripW * stripH));
   for (int y = 0; y < stripH; ++y) {
     for (int x = 0; x < stripW; ++x) {
@@ -593,14 +806,46 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
         }
       }
       const int center = rawLuma[size_t(y * stripW + x)];
-      sharpLuma[size_t(y * stripW + x)] = std::clamp(center * 2 - blurSum / 9, 0, 255);
+      const double boosted = center + (center - blurSum / 9.0) * sharpAmount;
+      sharpLuma[size_t(y * stripW + x)] = std::clamp(int(std::lround(boosted)), 0, 255);
     }
   }
-  return matchCourseName(runOcr(buildStretchedStrip(&sharpLuma, 95, 22)));
+  const int p3Low = std::clamp(bgLuma - std::max(95, int(contrastSpan * 0.85)), 0, bgLuma - 18);
+  const int p3High = std::clamp(bgLuma - std::max(16, int(contrastSpan * 0.18)), p3Low + 16, 255);
+  info.pass3Raw = runOcr(buildStretchedStrip(&sharpLuma, p3Low, p3High));
+  updateBest(info.pass3Raw);
+  if (auto matched = matchCourseName(info.pass3Raw)) {
+    info.matched = matched;
+    return info;
+  }
+
+  // Pass 4: clean binary black-on-white threshold for heavily compressed / washed-out streams.
+  const int threshold = std::clamp(bgLuma - std::max(28, int(contrastSpan * 0.48)), 20, 235);
+  QImage binStrip(stripW, stripH, QImage::Format_ARGB32);
+  for (int y = 0; y < stripH; ++y) {
+    const QRgb *srcLine = reinterpret_cast<const QRgb *>(upStrip.constScanLine(y));
+    QRgb *dstLine = reinterpret_cast<QRgb *>(binStrip.scanLine(y));
+    for (int x = 0; x < stripW; ++x) {
+      const QRgb p = srcLine[x];
+      const int r = qRed(p), g = qGreen(p), b = qBlue(p);
+      const int relChroma =
+          (std::abs((r - bgR) - (g - bgG)) + std::abs((g - bgG) - (b - bgB))) / 2;
+      const int v = (relChroma <= 65 && sharpLuma[size_t(y * stripW + x)] < threshold) ? 0 : 255;
+      dstLine[x] = qRgba(v, v, v, 255);
+    }
+  }
+  const std::string p4Raw = runOcr(binStrip);
+  updateBest(p4Raw);
+  if (auto matched = matchCourseName(p4Raw)) {
+    info.matched = matched;
+  }
+  return info;
 #elif defined(__APPLE__)
+  info.engineAvailable = true;
+  info.engineLang = "mac";
   const QImage im = ensureHdArgb32(source);
   if (im.isNull())
-    return std::nullopt;
+    return info;
   auto runMacOcr = [&](const QImage &area) -> std::string {
     const QImage premul = area.format() == QImage::Format_ARGB32_Premultiplied
                               ? area
@@ -608,8 +853,12 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
     return macRecognizeBgra(premul.constBits(), premul.width(), premul.height());
   };
   const QImage strip = im.copy(510, 68, 1280, 124);
-  if (auto matched = matchCourseName(runMacOcr(strip)))
-    return matched;
+  info.pass1Raw = runMacOcr(strip);
+  updateBest(info.pass1Raw);
+  if (auto matched = matchCourseName(info.pass1Raw)) {
+    info.matched = matched;
+    return info;
+  }
   QImage cleanStrip(strip.size(), QImage::Format_ARGB32_Premultiplied);
   for (int y = 0; y < strip.height(); ++y) {
     const QRgb *srcLine = reinterpret_cast<const QRgb *>(strip.constScanLine(y));
@@ -627,10 +876,13 @@ std::optional<std::string> CourseRecognizer::recognize(const QImage &source) {
       dstLine[x] = qRgba(v, v, v, 255);
     }
   }
-  return matchCourseName(runMacOcr(cleanStrip));
+  info.pass2Raw = runMacOcr(cleanStrip);
+  updateBest(info.pass2Raw);
+  info.matched = matchCourseName(info.pass2Raw);
+  return info;
 #else
   (void)source;
-  return std::nullopt;
+  return info;
 #endif
 }
 

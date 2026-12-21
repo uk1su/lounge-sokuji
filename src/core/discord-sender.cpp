@@ -142,13 +142,22 @@ void DiscordSender::send(QString token, QString channel, QString content, Comple
 }
 void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObject &payload,
                                Completion completion) {
+  sendLounge(std::move(endpoint), std::move(ingestKey), payload,
+             [completion = std::move(completion)](bool ok, QString message, QJsonObject) {
+               if (completion)
+                 completion(ok, std::move(message));
+             });
+}
+
+void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObject &payload,
+                               LoungeCompletion completion) {
   if (busy())
     cancel();
   ingestKey = ingestKey.trimmed();
   const auto url = testEndpoint_.isEmpty() ? endpoint : testEndpoint_;
   if (!url.isValid() || url.isEmpty() || ingestKey.isEmpty() || ingestKey.contains('\r') ||
       ingestKey.contains('\n')) {
-    completion(false, QStringLiteral("Discord Bot連携先の設定がありません。"));
+    completion(false, QStringLiteral("Discord Bot連携先の設定がありません。"), {});
     return;
   }
   const auto serial = ++serial_;
@@ -157,7 +166,7 @@ void DiscordSender::sendLounge(QUrl endpoint, QString ingestKey, const QJsonObje
 }
 
 void DiscordSender::sendLoungeAttempt(QUrl url, QString ingestKey, QByteArray jsonBody,
-                                      uint64_t serial, int attempt, Completion completion) {
+                                      uint64_t serial, int attempt, LoungeCompletion completion) {
   if (serial != serial_)
     return;
   QNetworkRequest request(url);
@@ -199,7 +208,12 @@ void DiscordSender::sendLoungeAttempt(QUrl url, QString ingestKey, QByteArray js
                         netErr == QNetworkReply::NoError;
         reply->deleteLater();
         if (ok) {
-          completion(true, QStringLiteral("Discordの即時チャンネルに投稿しました。"));
+          QJsonObject responseObj;
+          const QJsonDocument doc = QJsonDocument::fromJson(*body);
+          if (doc.isObject())
+            responseObj = doc.object();
+          completion(true, QStringLiteral("Discordの即時チャンネルに投稿しました。"),
+                     std::move(responseObj));
           return;
         }
         const bool transient = (code == 0 || code >= 500) && attempt == 0;
@@ -224,7 +238,7 @@ void DiscordSender::sendLoungeAttempt(QUrl url, QString ingestKey, QByteArray js
         } else {
           message = QStringLiteral("Discord投稿に失敗しました (HTTP %1)").arg(code);
         }
-        completion(false, message);
+        completion(false, message, {});
       });
 }
 } // namespace quickscore

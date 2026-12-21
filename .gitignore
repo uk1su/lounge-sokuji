@@ -27,3 +27,9 @@ score.txt
 /CMakeFiles/
 /CMakeCache.txt
 /cmake/local-secrets.cmake
+!.env.example
+*.bak
+.pytest_cache/
+player-overrides.json
+overlay-state.json
+overlay-state.js
